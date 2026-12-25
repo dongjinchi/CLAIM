@@ -483,7 +483,7 @@ SCC 定义为：在年份 τ 额外排放 1 吨 CO₂ 所造成的、按社会�
 1. **Base 轨**：BAU 排放路径下运行完整模型；
 2. **Pulse 轨**：在 τ 年注入排放脉冲（默认 `pulse_size = 1e7` 吨，分摊到 10 年，单位换算 CO₂→C 乘 12/44），其余完全相同；
 3. **边际损害**：$MD_{c,t} = 10^6 \cdot \dfrac{loss^{pulse}_{c,t} - loss^{base}_{c,t}}{pulse}$（组件输出的 `loss` 单位为百万美元，因为人口以百万计）；
-4. **折现**：按含气候损害的 Base 轨人均收入增长率进行 Ramsey 贴现；当前 `eta` 与 `prtp` 为所有国家共用的标量，逐国逐年递推折现因子
+4. **折现**：按含气候损害的 Base 轨人均收入增长率进行 Ramsey 贴现；`eta` 与 `prtp` 默认为所有国家共用的标量，也可以传入 185 国各自的值（v2.6 起），逐国逐年递推折现因子
 
 $$df_{c,t+1} = \frac{df_{c,t}}{1 + prtp + \eta \, g_{c,t}}, \qquad g_{c,t} = \frac{ypc_{c,t} - ypc_{c,t-1}}{ypc_{c,t-1}}$$
 
@@ -759,6 +759,13 @@ $y_{c,\tau}$ 是脉冲年 $\tau$ 不含气候损害的人均 GDP（`ypc_baseline
 
 选项名沿用 v1（来自 FUND），公式不同：v1 把每年的损害乘以按当年收入算的权重，再按纯时间偏好率折现，收入不含气候损害；现在折现与不加权时相同，用含损害的收入增长率，权重只在脉冲年乘一次。以全球平均收入为参考，用本版的模型和参数按 v1 公式计算，论文主设定（SSP1-2.6）为 805.88。
 
+**`run_scc_mc` 的运行选项**（v2.6 起）：
+
+- `eta`、`prtp`：折现参数，可以是单一数值或 185 国各自的值。
+- `resume=true`：从已有结果文件接着跑，抽样与 SCC 同一次跑完逐位相同（`secs` 是实际耗时，不在此列）。各表的 `run_id` 由全部设定与 `data_dir` 下的参数文件算出，与本次不同就报错；只有 `n` 可以加大。
+- `theta_order`：指定第 i 次抽样用第几组损害参数，须同时设 `sample_theta=true`；不指定时按 `theta_seed` 随机排列。
+- `discountings`：一组 `(label=, eta=, prtp=)`，在同一次抽样的损害流上各折现一次，写到 `discount_path`，不额外运行模型，也不加公平权重。
+
 `run_scc_mc(equity_weights=true)` 在全局表加两列：`scc_equity_weighted` 和 `equity_reference`（参考收入，`global` 或国家代码）；给出 `regional_path` 时，逐国表也加一列 `scc_equity_weighted`。原有的 `scc` 列不变，默认文件名加 `ew_` 一段，如 `scc_mc_ew_joint.csv`。
 
 ### 4.7 Monte Carlo 机制
@@ -778,7 +785,7 @@ $y_{c,\tau}$ 是脉冲年 $\tau$ 不含气候损害的人均 GDP（`ypc_baseline
 >
 > **四个维度各用独立 RNG，这是设计要求而非风格**：只有这样，关掉任一维时其余维的抽样序列才原样不动。由此三个口径共用同一串随机数（**共同随机数，common random numbers**），`joint − climate` 干净地只反映 θ 层、`joint − damage` 只反映气候层，抽样噪声大部分相消。独立跑三次就没有这个性质。
 >
-> **`mode` 标签由开关导出**（`_mc_mode_label`），不是独立参数——设成参数就会出现"标签写着 joint、开关只开了气候"这种不报错的自相矛盾状态。默认输出路径随之为 `results/scc_mc_<损害函数前缀><mode>.csv`（`_mc_file_tag`：`:BK_region` 无前缀、`:BK_global` 为 `bkglobal_`、`:BHM_global` 为 `bhm_`，模型选项、情景、年份、固定的 `theta_id`、公平加权取非默认值时各加一段），这些设定不同的运行互不覆盖。只换 seed 或只抽其中一两个气候维度时文件名不变，须自行给 `output_path`。
+> **`mode` 标签由开关导出**（`_mc_mode_label`），不是独立参数——设成参数就会出现"标签写着 joint、开关只开了气候"这种不报错的自相矛盾状态。默认输出路径随之为 `results/scc_mc_<损害函数前缀><mode>.csv`（`_mc_file_tag`：`:BK_region` 无前缀、`:BK_global` 为 `bkglobal_`、`:BHM_global` 为 `bhm_`，模型选项、情景、年份、固定的 `theta_id`、公平加权和折现参数取非默认值时各加一段），这些设定不同的运行互不覆盖。只换 seed 或只抽其中一两个气候维度时文件名不变，须自行给 `output_path`。
 >
 > **④ 于 v2.3 推广到 BHM**：`run_scc_mc` 新增 `damage_function` / `income_state` / `capital_response` 三个直通 `get_model` 的开关（v2.4 又加 `local_channel` / `rho_mode`），BHM 的 SCC 区间从此也是"气候 × 损害"的联合区间。新增 `regional_path` 输出逐国 SCC；全局结果表记录所用的情景、年份和模型选项（逐国表只有 `draw, mode, ISO, scc`，公平加权时多一列 `scc_equity_weighted`），并新增 `clipped_frac`：Base 轨从 `pulse_year` 到 `last_year`，人均收入触及上下限的国家-年占比。
 >
@@ -1133,8 +1140,8 @@ scc = compute_scco2(m; year=2030, last_year=2100)
 - 改 Solow 结构参数来源：改 `03_invert_damage.py::load_struct_params`。
 
 **修改折现参数**
-- 改哪里：`compute_scco2(...; eta=, prtp=)` 调用实参；当前 API 接受所有国家共用的 `Float64` 标量。
-- 注意：折现只影响 SCC，不影响 BAU 损失路径；当前未实现逐国 `eta`/`prtp`。
+- 改哪里：`compute_scco2(...; eta=, prtp=)` 调用实参；可以是各国共用的 `Float64` 标量，也可以是长度等于区域数的向量（顺序同 `Mimi.dim_keys(m, :regions)`）。
+- 注意：折现只影响 SCC，不影响 BAU 损失路径。公平权重只能配单一的 `eta`，与逐国 `eta` 同时使用会报错。
 
 **公平加权**
 - 改哪里：`compute_scco2(...; equity_weights=true, equity_weights_normalization_region=0)`，公式见 §4.6。报告结果时要写明参考收入：它决定数值的高低。

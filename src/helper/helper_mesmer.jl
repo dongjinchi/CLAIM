@@ -356,12 +356,14 @@ function write_region_lv(path::AbstractString, years, regions, lv::AbstractMatri
     return path
 end
 
-# 【_MESMER_GRID_CACHE】按 data_dir 缓存已加载的网格参数。Cholesky 因子约
+# 【_MESMER_GRID_CACHE】按 data_dir 与文件修改时间缓存已加载的网格参数。Cholesky 因子约
 # 110 MB / 400 万非零，嵌套 MC 每次 get_model 都重读会非常浪费。
 const _MESMER_GRID_CACHE = Dict{String,Any}()
 
 function cached_mesmer_grid(data_dir::AbstractString, regions)
-    key = string(abspath(data_dir), "|", join(regions, ","))
+    dir = joinpath(abspath(data_dir), "unshared_parameters")
+    stamps = [(f, mtime(joinpath(dir, f))) for f in readdir(dir) if startswith(f, "climate_grid_")]
+    key = string(dir, "|", stamps, "|", join(regions, ","))
     return get!(_MESMER_GRID_CACHE, key) do
         load_mesmer_grid(data_dir, regions)
     end

@@ -25,7 +25,7 @@
 # 以便把气候维度的贡献单独分离出来。
 # ============================================================================
 
-using CSV, DataFrames, Mimi, Printf, Random, Statistics
+using CSV, DataFrames, Mimi, Printf, Random, SHA, Statistics
 
 # 【apply_region_lv!】把一条局地变率实现写进已建好的模型（内存内覆写）。
 #
@@ -200,7 +200,8 @@ n_damage_draws(payload) =
 function _mc_file_tag(; scenario::AbstractString, damage_function::Symbol, income_state::Symbol,
                       capital_response::Bool, local_channel::Bool, rho_mode::Symbol,
                       pulse_year::Int, last_year::Int, bau_ref_year::Int, theta_id::Int=0,
-                      equity_weights::Bool, equity_weights_normalization_region::Int)
+                      equity_weights::Bool, equity_weights_normalization_region::Int,
+                      eta, prtp)
     tag = damage_function === :BK_region ? "" :
           damage_function === :BK_global ? "bkglobal_" :
           damage_function === :BHM_global ? "bhm_" :
@@ -216,7 +217,65 @@ function _mc_file_tag(; scenario::AbstractString, damage_function::Symbol, incom
     theta_id == 0 || (tag *= "theta$(theta_id)_")
     equity_weights && (tag *= equity_weights_normalization_region == 0 ? "ew_" :
                               "ew$(equity_weights_normalization_region)_")
+    if !(eta isa Real && prtp isa Real)
+        tag *= "countrydisc$(bytes2hex(sha256(repr((eta, prtp))))[1:8])_"
+    elseif (eta, prtp) != (1.45, 0.015)
+        tag *= "eta$(eta)_prtp$(prtp)_"
+    end
     return tag
+end
+
+# 【_mc_run_id】一次运行的指纹：影响抽样结果的全部设定与输入。续跑前核对，任何一项
+# 不同都不接着跑。n 不计入，因为第 k 次抽样与 n 无关，可以加大 n 续跑。开头的字母
+# 使 CSV 总把它读成字符串。
+_mc_run_id(parts...) = "r" * bytes2hex(sha256(repr(parts)))[1:16]
+
+# 【_input_digest】data_dir 下全部模型参数文件的内容指纹。局地变率的 Cholesky 因子有
+# 115 MB，且基础包不含它，只在用到时计入。
+function _input_digest(data_dir::AbstractString; with_grid::Bool)
+    digest = Tuple{String,String}[]
+    for sub in ("shared_parameters", "unshared_parameters", "fair_data"),
+        f in readdir(joinpath(data_dir, sub))
+        endswith(f, ".csv") && (with_grid || f != "climate_grid_innov_chol.csv") || continue
+        push!(digest, ("$(sub)/$(f)", bytes2hex(open(sha256, joinpath(data_dir, sub, f)))))
+    end
+    return digest
+end
+
+# 【_read_complete】读回逐次追加的表。中断可能留下半行：最后一个换行符之后的内容丢弃。
+# esm 与 label 固定读成字符串，否则纯数字的名称会被读成整数。
+function _read_complete(path::AbstractString)
+    isfile(path) || error("找不到 $(path)，不能续跑：用 resume=false 重跑")
+    txt = read(path, String)
+    stop = findlast('\n', txt)
+    stop === nothing && return DataFrame()
+    return CSV.read(IOBuffer(txt[1:stop]), DataFrame;
+                    types=Dict(:esm => String, :label => String), validate=false)
+end
+
+# 【_check_resume_table】附表先于全局表写入，所以全局表里已有的抽样，附表必须完整：
+# 前 k0 次的 run_id、国家和标签逐行核对。keys 是每次抽样各行应有的取值。
+function _check_resume_table(path::AbstractString, run_id::AbstractString, k0::Int, keys)
+    t = _read_complete(path)
+    m = length(last(first(keys)))
+    same = nrow(t) >= k0 * m && hasproperty(t, :run_id)
+    if same
+        t = t[1:(k0 * m), :]
+        same = isequal(t.draw, repeat(1:k0, inner=m)) && all(isequal(run_id), t.run_id) &&
+               all(isequal(t[!, c], repeat(v, k0)) for (c, v) in keys)
+    end
+    same || error("$(path) 的前 $(k0) 次抽样不完整，或来自另一次运行，不能续跑：用 resume=false 重跑")
+    return nothing
+end
+
+# 【_keep_rows】表头之后只留 nrows 行。直接截短，不重写文件，中断也不会丢已完成的抽样。
+function _keep_rows(path::AbstractString, nrows::Int)
+    stop = open(path) do io
+        foreach(_ -> readline(io), 0:nrows)
+        position(io)
+    end
+    open(io -> truncate(io, stop), path, "r+")
+    return nothing
 end
 
 # 【_check_output_paths】各输出文件不得是同一个：逐次追加会把几张列不同的表混写在一起。
@@ -275,10 +334,13 @@ function run_scc_mc(; n::Int=200,
                         end_year::Int=2150,
                         bau_ref_year::Int=2025,
                         theta_id::Int=0,
+                        eta::Union{Float64,AbstractVector{<:Real}}=1.45,
+                        prtp::Union{Float64,AbstractVector{<:Real}}=0.015,
                         data_dir::AbstractString=joinpath(@__DIR__, "..", "..", "data"),
                         ensemble_path::AbstractString="",
                         output_path::AbstractString="",
                         regional_path::AbstractString="",
+                        resume::Bool=false,
                         equity_weights::Bool=false,
                         equity_weights_normalization_region::Int=0,
                         sample_fair::Bool=true,
@@ -291,7 +353,12 @@ function run_scc_mc(; n::Int=200,
                         fair_seed::Int=20260805,
                         sample_theta::Bool=false,
                         theta_seed::Int=20260806,
+                        theta_order::Union{Nothing,AbstractVector{<:Integer}}=nothing,
+                        discountings=NamedTuple[],
+                        discount_path::AbstractString="",
                         verbose::Bool=true)
+    theta_order === nothing || sample_theta ||
+        error("theta_order 指定损害参数的抽样顺序，须同时设 sample_theta=true")
     data_dir = abspath(data_dir)
     ens_path = isempty(ensemble_path) ?
                joinpath(data_dir, "unshared_parameters", "climate_fair_ensemble.csv") :
@@ -303,12 +370,12 @@ function run_scc_mc(; n::Int=200,
     tag = _mc_file_tag(; scenario, damage_function, income_state, capital_response, local_channel, rho_mode, 
                        pulse_year, last_year, bau_ref_year,
                        theta_id=(sample_theta ? 0 : theta_id),
-                       equity_weights, equity_weights_normalization_region)
+                       equity_weights, equity_weights_normalization_region, eta, prtp)
     out_path = isempty(output_path) ?
                abspath(joinpath(@__DIR__, "..", "..", "results",
                                 "scc_mc_$(tag)$(mode).csv")) :
                output_path
-    _check_output_paths(out_path, regional_path)
+    _check_output_paths(out_path, regional_path, discount_path)
 
     ens = sample_fair ? CSV.read(ens_path, DataFrame) : nothing
     if sample_fair
@@ -372,13 +439,37 @@ function run_scc_mc(; n::Int=200,
         n <= n_theta ||
             error("n=$(n) 超过损害参数抽样数 $(n_theta)。$(src[1]) 的条数由 bootstrap " *
                   "的 replicate 数决定，要加只能重跑 $(src[2])，不是换一个参数。")
-        randperm(MersenneTwister(theta_seed), n_theta)[1:n]
+        # 【theta_order】显式指定第 i 次抽样用池里的第 theta_order[i] 条（2026-09-25）。
+        #
+        # 池里恰有 1000 条且全部用上，气候抽样又由 FaIR/ESM/MESMER 三个种子固定，
+        # 所以换 theta_seed 唯一改变的是"哪条损害配哪条气候"。有限样本里两个独立
+        # 流会偶然相关，这份偶然相关直接进入方差分解的交互项；于是配对改由事先
+        # 写定的规则给出（01scripts/01regression/19_balanced_pairing.py →
+        # mc_balanced_pairing.csv），而不是再换一个种子碰运气。
+        #
+        # 下标语义与 randperm 分支完全相同：θ 池与 BHM 池都按位置取
+        # （theta_parameters / bhm_parameters 的 draws[k]），theta_id 列记的就是
+        # 实际用到的这个下标。nothing 时逐位保持原 randperm 行为。
+        if theta_order === nothing
+            randperm(MersenneTwister(theta_seed), n_theta)[1:n]
+        else
+            length(theta_order) >= n ||
+                error("theta_order 只有 $(length(theta_order)) 条，少于 n=$(n)")
+            all(i -> 1 <= i <= n_theta, theta_order) ||
+                error("theta_order 越界：必须落在 1..$(n_theta)（$(src[1]) 的条数）")
+            allunique(theta_order) ||
+                error("theta_order 有重复下标：同一条损害抽样被配给了两次气候抽样")
+            collect(Int, theta_order[1:n])
+        end
     else
         fill(theta_id, n)
     end
     verbose && sample_theta &&
-        @printf("损害参数抽样: %d 条预抽样中取 %d 条（seed %d，%s）\n",
-                n_damage_draws(theta_payload), n, theta_seed, damage_function)
+        (theta_order === nothing ?
+         @printf("损害参数抽样: %d 条预抽样中取 %d 条（seed %d，%s）\n",
+                 n_damage_draws(theta_payload), n, theta_seed, damage_function) :
+         @printf("损害参数抽样: %d 条预抽样中取 %d 条（指定顺序 theta_order，%s）\n",
+                 n_damage_draws(theta_payload), n, damage_function))
 
     m = get_model(:national; climate=:fair, scenario=scenario, end_year=end_year,
                   damage_function=damage_function, income_state=income_state,
@@ -412,15 +503,17 @@ function run_scc_mc(; n::Int=200,
                 1 / sum(abs2, lt.weight))
     end
 
-    base_scc = Float64(compute_scco2(m; year=pulse_year, last_year=last_year))
+    base_scc = Float64(compute_scco2(m; year=pulse_year, last_year=last_year, eta=eta, prtp=prtp))
     verbose && @printf("基准 SCC(%d, %s, →%d) = %.2f \$/tCO2\n\n",
                        pulse_year, scenario, last_year, base_scc)
 
     # 【公平加权】equity_weights=true 时，全局表与逐国表各多一列 scc_equity_weighted，
     # 原有的 scc 列仍是不加权的结果，一次运行同时得到两者。权重只取决于脉冲年的基准
     # 收入与人口，不随抽样变化，所以在循环前算一次（上面的基准 SCC 已运行过 m）。
+    equity_weights && !(eta isa Real) &&
+        error("equity_weights=true 只能配单一的 eta，不能配逐国 eta")
     eq_weight = equity_weights ?
-                equity_weight_vector(m, pulse_year;
+                equity_weight_vector(m, pulse_year; eta=eta,
                                      normalization_region=equity_weights_normalization_region) :
                 nothing
 
@@ -433,8 +526,9 @@ function run_scc_mc(; n::Int=200,
     # 一个没被应用的 FaIR 成员的 ECS/TCR，读表的人会以为那次抽样用了它。
     # damage_function 单列出来：BK 与 BHM 两轮产物的列结构完全相同，不写进文件
     # 就只能靠路径分辨，而路径是可以被 output_path 覆盖的。
-    rows = DataFrame(draw=Int[], mode=String[], scenario=String[], pulse_year=Int[],
-                     last_year=Int[], bau_ref_year=Int[], damage_function=String[],
+    rows = DataFrame(draw=Int[], mode=String[], run_id=String[], scenario=String[],
+                     pulse_year=Int[], last_year=Int[], bau_ref_year=Int[],
+                     discounting=String[], damage_function=String[],
                      income_state=String[], capital_response=Bool[],
                      local_channel=Bool[], rho_mode=String[],
                      member_id=Int[], source_member_id=Int[],
@@ -461,18 +555,93 @@ function run_scc_mc(; n::Int=200,
     li_clip = findfirst(==(last_year), years)
     i2100 = findfirst(==(2100), years)          # 时间轴不到 2100 年时 T2100 记为缺失
 
+    # 【断点续跑】resume=true 时从盘上已完成的抽样之后接着跑。
+    #
+    # 之所以**精确**：四个维度的抽样在循环前就已确定为数组（fair_idx / esm_draws /
+    # theta_idx），而局地变率由 draw_region_lv(grid, years, k) 按 k 播种。三者都只
+    # 依赖 k，不依赖循环历史，所以从 k0+1 接着跑与一次跑完逐位相同。
+    # 这一点是本函数**刻意**的设计（见上面"四个维度各用独立 RNG"），续跑只是把它
+    # 兑现出来；若哪天改成沿循环推进的 RNG，续跑就必须一并废掉。
+    #
+    # 一小时的作业被打断（内存、超时、手动中止）不该从头再来。
+    discounting = eta isa Real && prtp isa Real ? "eta=$(eta) prtp=$(prtp)" : "country-specific"
+    run_id = _mc_run_id(
+        scenario, pulse_year, last_year, end_year, bau_ref_year, damage_function, income_state,
+        capital_response, local_channel, rho_mode, eta, prtp, equity_weights,
+        equity_weights_normalization_region,
+        sample_fair, sample_esm, sample_mesmer, sample_theta, sample_theta ? 0 : theta_id,
+        sample_fair ? (fair_sampling, fair_seed, bytes2hex(open(sha256, ens_path))) : nothing,
+        sample_esm ? (esm_weighting, esm_seed, lt.esms, lt.coef, lt.inter, lt.weight) : nothing,
+        [(String(d.label), d.eta, d.prtp) for d in discountings], !isempty(regional_path),
+        _input_digest(data_dir; with_grid=sample_mesmer),
+        base_scc)              # 点估计随模型代码而变
+    k0 = 0
+    if resume && isfile(out_path)
+        done = _read_complete(out_path)
+        if nrow(done) > 0
+            hasproperty(done, :run_id) && all(==(run_id), done.run_id) ||
+                error("$(out_path) 的设定或输入文件与本次不同，不能续跑：换一个 output_path，" *
+                      "或用 resume=false 重跑")
+            done.draw == 1:nrow(done) || error("$(out_path) 的 draw 不是从 1 起的连续编号，不能续跑")
+            k0 = min(nrow(done), n)
+            # theta_order 可以随 n 加长，所以不计入 run_id，逐行核对已完成的部分
+            collect(Int, done.theta_id[1:k0]) == theta_idx[1:k0] ||
+                error("$(out_path) 前 $(k0) 次的 theta_id 与本次的损害配对不符，不能续跑")
+            append!(rows, done[1:k0, :])
+            verbose && @printf("续跑：盘上已有 %d 次，从第 %d 次继续\n", k0, k0 + 1)
+        end
+    end
+
     # 【逐国 SCC 落盘】默认关闭。开启后每次抽样追加 n_regions 行，500 次抽样约
-    # 92,500 行/口径。**必须在循环前把表头写掉并清空文件**：循环里是
+    # 92,500 行/口径。**非续跑时必须在循环前把表头写掉并清空文件**：循环里是
     # append，不清空就会把上一次运行的抽样接在后面，而行数看上去只是"多了一些"。
+    # 续跑时反之，绝不能清空——那正是要保住的东西；改为把已完成抽样之后的残行截掉，
+    # 因为全局表与逐国表是两次独立的写入，中止点可能差一行。
+    # 【多折现口径】`discountings` 给一串 (label, eta, prtp)，每次抽样在**同一条**
+    # 损害流上把它们各折现一次，写到 discount_path。折现与损害流可分（见
+    # helper_scc.jl::ramsey_scc_regional），所以这里不额外跑模型：n 次抽样仍是 n 次
+    # 模型运行，而不是 n × length(discountings) 次。三个口径因此逐位共用同一条
+    # marginaldamage 与 ypc，配对是构造性的，不依赖种子对齐。这张表始终不加公平权重。
+    if !isempty(discountings)
+        isempty(discount_path) &&
+            error("给了 discountings 就必须给 discount_path，否则结果无处可去")
+        for d in discountings
+            all(haskey(d, k) for k in (:label, :eta, :prtp)) ||
+                error("discountings 的每一项都要有 label / eta / prtp，收到 $(d)")
+        end
+        labels = [String(d.label) for d in discountings]
+        length(unique(labels)) == length(labels) ||
+            error("discountings 的 label 有重复：$(labels)")
+        all(l -> !isempty(strip(l)) && !occursin(r"[,\"\r\n]", l), labels) ||
+            error("discountings 的 label 不能为空，也不能含逗号、引号或换行：$(labels)")
+    end
+
+    # 续跑：先核对附表，再把各表截到第 k0 次；已完成 n 次时只核对，不改文件。
+    if k0 > 0
+        isempty(regional_path) || _check_resume_table(regional_path, run_id, k0, [:ISO => regions])
+        isempty(discountings) || _check_resume_table(discount_path, run_id, k0,
+            [:label => repeat(labels, inner=length(regions)), :ISO => repeat(regions, length(labels))])
+    end
+    if k0 >= n
+        verbose && println("已完成 $(n) 次，无需续跑。")
+        return rows
+    end
+    k0 > 0 && _keep_rows(out_path, k0)
+    if !isempty(discountings)
+        mkpath(dirname(discount_path))
+        k0 == 0 ? write(discount_path, "draw,label,ISO,scc,run_id\n") :
+                  _keep_rows(discount_path, k0 * length(regions) * length(labels))
+        verbose && @printf("多折现口径: %s，写入 %s\n", join(labels, ", "), discount_path)
+    end
     if !isempty(regional_path)
         mkpath(dirname(regional_path))
-        open(regional_path, "w") do io
-            println(io, equity_weights ? "draw,mode,ISO,scc,scc_equity_weighted" : "draw,mode,ISO,scc")
-        end
+        k0 == 0 ? write(regional_path, equity_weights ? "draw,mode,ISO,scc,scc_equity_weighted,run_id\n" :
+                                                        "draw,mode,ISO,scc,run_id\n") :
+                  _keep_rows(regional_path, k0 * length(regions))
         verbose && @printf("逐国 SCC 将写入 %s（%d 国 × %d 次）\n",
                            regional_path, length(regions), n)
     end
-    for k in 1:n
+    for k in (k0 + 1):n
         t0 = time()
         row = sample_fair ? ens[fair_idx[k], :] : nothing
         sample_fair && apply_fair_member!(m, row; fair_data_dir=joinpath(data_dir, "fair_data"))
@@ -486,23 +655,39 @@ function run_scc_mc(; n::Int=200,
         # 不需要逐国结果时**不要**取 return_details：它会把整个 marginal model
         # (mm) 一起返回并因此保活，逐次抽样下白白吃内存。默认路径保持原样。
         scc_ew = NaN
-        scc = if isempty(regional_path) && !equity_weights
-            Float64(compute_scco2(m; year=pulse_year, last_year=last_year))
+        scc = if isempty(regional_path) && isempty(discountings) && !equity_weights
+            Float64(compute_scco2(m; year=pulse_year, last_year=last_year, eta=eta, prtp=prtp))
         else
-            det = compute_scco2(m; year=pulse_year, last_year=last_year, return_details=true)
+            det = compute_scco2(m; year=pulse_year, last_year=last_year, eta=eta, prtp=prtp,
+                                return_details=true)
             ew = equity_weights ? det.scc_regional .* eq_weight : nothing
             equity_weights && (scc_ew = Float64(sum(ew)))
             if !isempty(regional_path)
                 open(regional_path, "a") do io
                     for (ri, iso) in enumerate(regions)
                         print(io, "$(k),$(mode),$(iso),$(det.scc_regional[ri])")
-                        println(io, equity_weights ? ",$(ew[ri])" : "")
+                        println(io, equity_weights ? ",$(ew[ri])" : "", ",$(run_id)")
+                    end
+                end
+            end
+            if !isempty(discountings)
+                dmg = det.marginaldamage
+                ypc_base = det.mm.base[active_damage_component(m), :ypc_new]
+                yi_d = findfirst(==(pulse_year), years)
+                li_d = findfirst(==(last_year), years)
+                open(discount_path, "a") do io
+                    for d in discountings
+                        alt, _ = ramsey_scc_regional(dmg, ypc_base, yi_d, li_d,
+                                                     d.eta, d.prtp)
+                        for (ri, iso) in enumerate(regions)
+                            println(io, "$(k),$(d.label),$(iso),$(alt[ri]),$(run_id)")
+                        end
                     end
                 end
             end
             Float64(det.scc)
         end
-        rec = (k, mode, scenario, pulse_year, last_year, bau_ref_year,
+        rec = (k, mode, run_id, scenario, pulse_year, last_year, bau_ref_year, discounting,
                String(damage_function),
                String(income_state), capital_response, local_channel, String(rho_mode),
                sample_fair ? Int(row.member_id) : -1,

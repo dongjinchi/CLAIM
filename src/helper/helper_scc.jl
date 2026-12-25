@@ -91,10 +91,12 @@ end
 #   year         —— 排放脉冲年份（必填）
 #   last_year    —— 损害积分截断年，默认取模型时间轴末年（get_model 默认
 #                   2150；时间轴最远可建到 2500，用户可任选截断年）
-#   eta, prtp    —— Ramsey 折现参数（默认 1.45 / 0.015，FUND 口径）
+#   eta, prtp    —— Ramsey 折现参数（默认 1.45 / 0.015，FUND 口径）。各自可以是
+#                    标量（各国共用）或长度等于区域数的向量（逐国偏好）
 #   pulse_size   —— 脉冲总量（吨 CO₂，默认 1e7）
 #   pulse_length —— 脉冲平摊年数（默认 10，FUND 惯例）
-#   equity_weights —— true 时对各国 SCC 做公平加权（见 equity_weight_vector）
+#   equity_weights —— true 时对各国 SCC 做公平加权（见 equity_weight_vector）；
+#                    只能配标量 eta
 #   equity_weights_normalization_region
 #                —— 以谁的收入为参考：0 = 全球人口加权平均，k = 第 k 个区域
 #   return_details —— true 时返回 (scc, scc_regional, marginaldamage, df, mm,
@@ -102,6 +104,53 @@ end
 #                    marginaldamage 与 df 始终不含权重；不加权时 equity_weight 为
 #                    nothing。
 #                    mm.base 就是传入的 m（Mimi 的约定），之后改动 m 会同时改动它
+# 【_check_preference / _preference_at】折现偏好参数的逐国化。
+#
+# Ramsey 率 `prtp + eta·g` 里的 g 一直是逐国的（各国走自己的含损害基线增长率）；
+# 这两个函数只把 prtp 与 eta 也放开成逐国，折现的结构没有变。
+# 向量长度必须正好等于区域数：长度不符时报错而不是循环或补零，否则一次错位
+# 会让每个国家用上别人的偏好，而结果看上去完全正常。
+_check_preference(v::Real, ::Int, ::AbstractString) = Float64(v)
+function _check_preference(v::AbstractVector{<:Real}, n::Int, name::AbstractString)
+    length(v) == n ||
+        error("$(name) 有 $(length(v)) 个值，但模型有 $(n) 个国家：逐国偏好必须一一对应")
+    all(isfinite, v) || error("$(name) 含非有限值")
+    return collect(Float64, v)
+end
+_preference_at(v::Float64, ::Int) = v
+_preference_at(v::Vector{Float64}, r::Int) = v[r]
+
+# 【ramsey_scc_regional】把边际损害按 Ramsey 率折现并逐国加总。
+#
+# 单独提出来，是因为**折现与损害流是可分的**：给定一次模型运行的 marginaldamage
+# 与 ypc，换一组 (eta, prtp) 不需要重跑模型。外层 MC 因此可以一次抽样同时产出
+# 多种折现口径，三者落在**逐位相同**的损害流上，配对是构造性的而不是靠对齐种子。
+#
+# eta / prtp 可以是标量（全球共用一组偏好）或长度 nregions 的向量（逐国偏好）。
+# 传标量时逐位等价于抽出之前的实现——`_preference_at` 对标量直接返回它本身，
+# 不经任何分支或浮点运算，所以既有的每一个结果都不会动。
+function ramsey_scc_regional(marginaldamage::AbstractMatrix, ypc::AbstractMatrix,
+                             yi::Int, li::Int, eta, prtp)
+    nregions = size(marginaldamage, 2)
+    eta_v = _check_preference(eta, nregions, "eta")
+    prtp_v = _check_preference(prtp, nregions, "prtp")
+    df = zeros(li, nregions)
+    for r in 1:nregions
+        eta_r = _preference_at(eta_v, r)
+        prtp_r = _preference_at(prtp_v, r)
+        x = 1.0
+        for t in yi:li
+            df[t, r] = x
+            g = ypc[t, r] / ypc[t - 1, r] - 1.0
+            isfinite(g) || (g = 0.0)
+            denom = 1.0 + prtp_r + eta_r * g
+            denom > 0.0 || error("折现因子分母非正（region=$r, t=$t, g=$g）：请检查情景数据")
+            x = x / denom
+        end
+    end
+    return vec(sum(marginaldamage[yi:li, :] .* df[yi:li, :], dims=1)), df
+end
+
 # 【equity_weight_vector】公平权重 w_c = (y_c / y_ref)^(-eta)。
 #
 # 功利主义加权（Anthoff, Hepburn & Tol 2009）：同样一美元的损失，对穷国的福利影响
@@ -128,12 +177,18 @@ function equity_weight_vector(m::Model, year::Int; eta::Real=1.45, normalization
 end
 
 function compute_scco2(m::Model; year::Int, last_year::Union{Int,Nothing}=nothing,
-                       eta::Float64=1.45, prtp::Float64=0.015,
+                       eta::Union{Float64,AbstractVector{<:Real}}=1.45,
+                       prtp::Union{Float64,AbstractVector{<:Real}}=0.015,
                        pulse_size::Float64=1e7, pulse_length::Int=10,
                        equity_weights::Bool=false, equity_weights_normalization_region::Int=0,
                        return_details::Bool=false)
     Mimi.has_comp(m, :co2_cycle) ||
         error("compute_scco2 需要 FaIR 气候链：请用 get_model(:national; climate=:fair) 构建模型")
+
+    # 权重 (y_c / y_ref)^(-eta) 要求各国共用一个边际效用弹性，否则加权后的数没有
+    # 共同的计量单位。
+    equity_weights && !(eta isa Real) &&
+        error("equity_weights=true 只能配单一的 eta，不能配逐国 eta")
 
     years = Mimi.time_labels(m)
     last_year = last_year === nothing ? Int(last(years)) : last_year
@@ -162,20 +217,7 @@ function compute_scco2(m::Model; year::Int, last_year::Union{Int,Nothing}=nothin
     # 两条轨必须共用同一条折现因子：各用各的，(5.11) 的差分里就会混进
     # "脉冲把折现率推动了多少"，那不是边际损害。
     yi > 1 || error("脉冲年份须晚于模型首年：折现率要用**进入**该年的增长率 ypc_t/ypc_{t-1}")
-    df = zeros(li, nregions)
-    for r in 1:nregions
-        x = 1.0
-        for t in yi:li
-            df[t, r] = x
-            g = ypc[t, r] / ypc[t - 1, r] - 1.0
-            isfinite(g) || (g = 0.0)
-            denom = 1.0 + prtp + eta * g
-            denom > 0.0 || error("折现因子分母非正（region=$r, t=$t, g=$g）：请检查情景数据")
-            x = x / denom
-        end
-    end
-
-    scc_regional = vec(sum(marginaldamage[yi:li, :] .* df[yi:li, :], dims=1))
+    scc_regional, df = ramsey_scc_regional(marginaldamage, ypc, yi, li, eta, prtp)
     weight = nothing
     if equity_weights
         weight = equity_weight_vector(mm.base, year; eta=eta,
