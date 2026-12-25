@@ -724,7 +724,7 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 - `add_co2_pulse!(m, year; pulse_size, pulse_length)`：把 `emissionspulse` 加法器插在 `emissions` 与 `co2_cycle` 之间，pulse_size 吨 CO₂ 平摊 pulse_length（默认 10）年，换算为 GtC/yr（/1e9 × 12/44）；仅支持 CO₂ 通道；
 - `get_marginal_model(m; year, pulse_size, pulse_length)`：`create_marginal_model` 复制出 Pulse 轨并注入脉冲；
 - `compute_scco2(m; year, last_year, eta, prtp, pulse_size, pulse_length, return_details)`：先运行 Base；B&K 模型会把 `T0_global` 的 NaN 哨兵解析为 `damage_start_year` 当年 FaIR 温度并覆写两轨（Base/Pulse 共用参考温度，§3.6），BHM 模型不需要该步骤；随后对活动损害组件（`claim_damage` 或 `bhm_damage`）的双轨 `loss` 做差分（×1e6，population 为 PWT 百万人口径），并按 Ramsey 因子（prtp + η·g，g 用含气候损害的 Base 轨 `ypc_new` 增长率，DICE 式内生折现）逐国折现加总；
-- 返回标量 SCC（\$/tCO₂，2017 PPP 美元）；`return_details=true` 时返回 `(scc, scc_regional, marginaldamage, df, mm)`。
+- 返回标量 SCC（\$/tCO₂，2021 PPP 美元）；`return_details=true` 时返回 `(scc, scc_regional, marginaldamage, df, mm)`。
 
 ### 4.7 Monte Carlo 机制
 
