@@ -24,7 +24,7 @@ run(m)
 scc = compute_scco2(m; year=2030, last_year=2100)
 ```
 
-当前版本 **v2.4** 的自检值：
+当前版本 **v2.5** 的自检值：
 
 ```
 compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=2100);
@@ -39,7 +39,8 @@ compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=21
 ```julia
 m = get_model(:national; climate=:fair, scenario="ssp126", end_year=2100,
               income_state=:none, local_channel=false)
-compute_scco2(m; year=2025, last_year=2100)      # ≈ 640.1367057
+compute_scco2(m; year=2025, last_year=2100)                        # ≈ 640.1367057
+compute_scco2(m; year=2025, last_year=2100, equity_weights=true)   # ≈ 1127.0855064，公平加权
 ```
 
 `src/MimiCLAIM.ipynb` 是**面向用户的主入口**，内含完整的建模、绘图与
@@ -50,6 +51,25 @@ compute_scco2(m; year=2025, last_year=2100)      # ≈ 640.1367057
 
 ---
 
+## 各国的碳社会成本
+
+![SSP1-2.6 下 185 国的碳社会成本](scc_results/country_scc_map.png)
+
+SSP1-2.6 情景下各国的碳社会成本（2021 PPP 美元/吨 CO₂），图例括号内为国家数，灰色为模型未覆盖的地区。国界采用 Natural Earth 中国版。
+
+| 情景 | 全球 SCC | 66% 区间 |
+|---|---|---|
+| SSP1-2.6 | 640 | 358 – 899 |
+| SSP2-4.5 | 717 | 408 – 1032 |
+| SSP3-7.0 | 899 | 519 – 1320 |
+| SSP1-2.6，公平加权 | 1127 | 686 – 1544 |
+| SSP2-4.5，公平加权 | 1417 | 874 – 1997 |
+| SSP3-7.0，公平加权 | 2094 | 1285 – 3072 |
+
+以上为 2025 年排放脉冲、损害计到 2100 年的结果，所用选项与 `get_model` 的默认设定不同。各国数值、区间和设定见 [`scc_results/`](scc_results/README.md)。
+
+---
+
 ## 2. 目录
 
 ```
@@ -57,6 +77,7 @@ CLAIM/
 ├── README.md               本文件
 ├── SNAPSHOT.md             版本记录、自检值与口径（**引用数字前先读**）
 ├── CLAIM_model_guide.md    模型构建 / 运行 / SCC 的完整指南
+├── scc_results/            185 国 SCC 结果、公平加权结果与全球地图
 ├── src/                    模型本体（组件 + helper + 两个入口）
 │   ├── MimiCLAIM.ipynb   主入口（notebook）
 │   ├── MimiCLAIM.jl      库入口

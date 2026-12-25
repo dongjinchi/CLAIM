@@ -199,7 +199,8 @@ n_damage_draws(payload) =
 # 默认值时不加后缀，取其他值时各加一段。
 function _mc_file_tag(; scenario::AbstractString, damage_function::Symbol, income_state::Symbol,
                       capital_response::Bool, local_channel::Bool, rho_mode::Symbol,
-                      pulse_year::Int, last_year::Int, bau_ref_year::Int)
+                      pulse_year::Int, last_year::Int, bau_ref_year::Int, theta_id::Int=0,
+                      equity_weights::Bool, equity_weights_normalization_region::Int)
     tag = damage_function === :BK_region ? "" :
           damage_function === :BK_global ? "bkglobal_" :
           damage_function === :BHM_global ? "bhm_" :
@@ -212,6 +213,9 @@ function _mc_file_tag(; scenario::AbstractString, damage_function::Symbol, incom
     pulse_year == 2030 || (tag *= "pulse$(pulse_year)_")
     last_year == 2100 || (tag *= "to$(last_year)_")
     bau_ref_year == 2025 || (tag *= "from$(bau_ref_year)_")
+    theta_id == 0 || (tag *= "theta$(theta_id)_")
+    equity_weights && (tag *= equity_weights_normalization_region == 0 ? "ew_" :
+                              "ew$(equity_weights_normalization_region)_")
     return tag
 end
 
@@ -275,6 +279,8 @@ function run_scc_mc(; n::Int=200,
                         ensemble_path::AbstractString="",
                         output_path::AbstractString="",
                         regional_path::AbstractString="",
+                        equity_weights::Bool=false,
+                        equity_weights_normalization_region::Int=0,
                         sample_fair::Bool=true,
                         sample_esm::Bool=true,
                         sample_mesmer::Bool=true,
@@ -295,7 +301,9 @@ function run_scc_mc(; n::Int=200,
     # 两个损害函数写同一组文件也会——而且两种覆盖都不报错。默认值本身就应当
     # 挡住这件事，不能指望调用方每次记得传 output_path。
     tag = _mc_file_tag(; scenario, damage_function, income_state, capital_response, local_channel, rho_mode, 
-                       pulse_year, last_year, bau_ref_year)
+                       pulse_year, last_year, bau_ref_year,
+                       theta_id=(sample_theta ? 0 : theta_id),
+                       equity_weights, equity_weights_normalization_region)
     out_path = isempty(output_path) ?
                abspath(joinpath(@__DIR__, "..", "..", "results",
                                 "scc_mc_$(tag)$(mode).csv")) :
@@ -408,6 +416,14 @@ function run_scc_mc(; n::Int=200,
     verbose && @printf("基准 SCC(%d, %s, →%d) = %.2f \$/tCO2\n\n",
                        pulse_year, scenario, last_year, base_scc)
 
+    # 【公平加权】equity_weights=true 时，全局表与逐国表各多一列 scc_equity_weighted，
+    # 原有的 scc 列仍是不加权的结果，一次运行同时得到两者。权重只取决于脉冲年的基准
+    # 收入与人口，不随抽样变化，所以在循环前算一次（上面的基准 SCC 已运行过 m）。
+    eq_weight = equity_weights ?
+                equity_weight_vector(m, pulse_year;
+                                     normalization_region=equity_weights_normalization_region) :
+                nothing
+
     mkpath(dirname(out_path))
 
     # source_member_id 单列出来，是因为它才是"抽到了几个不同的气候参数集"的口径：
@@ -426,6 +442,13 @@ function run_scc_mc(; n::Int=200,
                      ECS=Float64[], TCR=Float64[], beta_med=Float64[],
                      scc=Float64[], T2100=Union{Missing,Float64}[], clipped_frac=Float64[],
                      secs=Float64[])
+    # equity_reference：权重以谁的收入为参考，"global" 为全球人口加权平均，否则为国家代码
+    eq_ref = !equity_weights || equity_weights_normalization_region == 0 ? "global" :
+             String(regions[equity_weights_normalization_region])
+    if equity_weights
+        rows.equity_reference = String[]
+        rows.scc_equity_weighted = Float64[]
+    end
 
     # 【clipped_frac】base 轨（不打脉冲）在积分窗口内被夹断的国家-年占比。
     #
@@ -444,7 +467,7 @@ function run_scc_mc(; n::Int=200,
     if !isempty(regional_path)
         mkpath(dirname(regional_path))
         open(regional_path, "w") do io
-            println(io, "draw,mode,ISO,scc")
+            println(io, equity_weights ? "draw,mode,ISO,scc,scc_equity_weighted" : "draw,mode,ISO,scc")
         end
         verbose && @printf("逐国 SCC 将写入 %s（%d 国 × %d 次）\n",
                            regional_path, length(regions), n)
@@ -460,15 +483,21 @@ function run_scc_mc(; n::Int=200,
         run(m)
         T2100 = i2100 === nothing ? missing : Float64(m[:temperature, :T][i2100])
         clipped_frac = Float64(mean(view(m[dmg_comp, :clipped], yi_clip:li_clip, :)))
-        # regional_path 为空时**不要**取 return_details：它会把整个 marginal model
+        # 不需要逐国结果时**不要**取 return_details：它会把整个 marginal model
         # (mm) 一起返回并因此保活，逐次抽样下白白吃内存。默认路径保持原样。
-        scc = if isempty(regional_path)
+        scc_ew = NaN
+        scc = if isempty(regional_path) && !equity_weights
             Float64(compute_scco2(m; year=pulse_year, last_year=last_year))
         else
             det = compute_scco2(m; year=pulse_year, last_year=last_year, return_details=true)
-            open(regional_path, "a") do io
-                for (ri, iso) in enumerate(regions)
-                    println(io, "$(k),$(mode),$(iso),$(det.scc_regional[ri])")
+            ew = equity_weights ? det.scc_regional .* eq_weight : nothing
+            equity_weights && (scc_ew = Float64(sum(ew)))
+            if !isempty(regional_path)
+                open(regional_path, "a") do io
+                    for (ri, iso) in enumerate(regions)
+                        print(io, "$(k),$(mode),$(iso),$(det.scc_regional[ri])")
+                        println(io, equity_weights ? ",$(ew[ri])" : "")
+                    end
                 end
             end
             Float64(det.scc)
@@ -485,6 +514,7 @@ function run_scc_mc(; n::Int=200,
                sample_fair ? Float64(row.TCR) : NaN,
                sample_esm ? median(view(lt.coef, e, :)) : NaN,
                scc, T2100, clipped_frac, time() - t0)
+        equity_weights && (rec = (rec..., eq_ref, scc_ew))
         push!(rows, rec)
         # 逐次落盘。写 rows 的最后一行而非 DataFrame([rec])：后者从裸 Tuple 建表
         # 会把列名退化成 1..10，落盘文件因此丢失全部列名且不报错。
@@ -521,4 +551,4 @@ end
 # 【run_climate_mc】历史入口名，保留以免旧脚本与文档片段失效。
 # 语义等价于 run_scc_mc(; sample_theta=false, ...)，即"只抽气候"这一个口径。
 # 新代码请直接用 run_scc_mc，它的名字才反映实际抽了什么。
-run_climate_mc(; kwargs...) = run_scc_mc(; sample_theta=false, kwargs...)
+run_climate_mc(; kwargs...) = run_scc_mc(; kwargs..., sample_theta=false)

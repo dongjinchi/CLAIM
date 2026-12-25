@@ -94,11 +94,43 @@ end
 #   eta, prtp    —— Ramsey 折现参数（默认 1.45 / 0.015，FUND 口径）
 #   pulse_size   —— 脉冲总量（吨 CO₂，默认 1e7）
 #   pulse_length —— 脉冲平摊年数（默认 10，FUND 惯例）
-#   return_details —— true 时返回 (scc, scc_regional, marginaldamage, df, mm)。
+#   equity_weights —— true 时对各国 SCC 做公平加权（见 equity_weight_vector）
+#   equity_weights_normalization_region
+#                —— 以谁的收入为参考：0 = 全球人口加权平均，k = 第 k 个区域
+#   return_details —— true 时返回 (scc, scc_regional, marginaldamage, df, mm,
+#                    equity_weight)。加权时 scc 与 scc_regional 为加权后的值；
+#                    marginaldamage 与 df 始终不含权重；不加权时 equity_weight 为
+#                    nothing。
 #                    mm.base 就是传入的 m（Mimi 的约定），之后改动 m 会同时改动它
+# 【equity_weight_vector】公平权重 w_c = (y_c / y_ref)^(-eta)。
+#
+# 功利主义加权（Anthoff, Hepburn & Tol 2009）：同样一美元的损失，对穷国的福利影响
+# 更大。各国 SCC 已按本国 Ramsey 率折现到脉冲年，计量单位是本国脉冲年的消费，所以
+# 只需在脉冲年乘一次权重：SCC_EW = Σ_c w_c · SCC_c。
+#
+# y_c 取脉冲年**不含气候损害**的人均 GDP（ypc_baseline）：权重因此不随气候与损害
+# 参数的抽样变化，所有抽样共用一组权重。
+#
+# 选项名沿用 v1（来自 FUND），公式不同：v1 每年用当年不含损害的人均 GDP 加权，折现也
+# 随之只用不含损害的收入；这里折现与不加权时相同，用含损害的收入增长率。
+#
+# m 必须已经运行过。
+function equity_weight_vector(m::Model, year::Int; eta::Real=1.45, normalization_region::Int=0)
+    dmg = active_damage_component(m)
+    yi = _time_index(m, year)
+    ypc = Float64.(m[dmg, :ypc_baseline][yi, :])
+    pop = Float64.(m[dmg, :population][yi, :])
+    all(y -> isfinite(y) && y > 0.0, ypc) || error("公平权重要求 $(year) 年各国人均 GDP 均为正")
+    0 <= normalization_region <= length(ypc) ||
+        error("equity_weights_normalization_region 须为 0（全球平均）或 1..$(length(ypc))，收到 $(normalization_region)")
+    y_ref = normalization_region == 0 ? sum(ypc .* pop) / sum(pop) : ypc[normalization_region]
+    return (ypc ./ y_ref) .^ (-eta)
+end
+
 function compute_scco2(m::Model; year::Int, last_year::Union{Int,Nothing}=nothing,
                        eta::Float64=1.45, prtp::Float64=0.015,
                        pulse_size::Float64=1e7, pulse_length::Int=10,
+                       equity_weights::Bool=false, equity_weights_normalization_region::Int=0,
                        return_details::Bool=false)
     Mimi.has_comp(m, :co2_cycle) ||
         error("compute_scco2 需要 FaIR 气候链：请用 get_model(:national; climate=:fair) 构建模型")
@@ -144,10 +176,17 @@ function compute_scco2(m::Model; year::Int, last_year::Union{Int,Nothing}=nothin
     end
 
     scc_regional = vec(sum(marginaldamage[yi:li, :] .* df[yi:li, :], dims=1))
+    weight = nothing
+    if equity_weights
+        weight = equity_weight_vector(mm.base, year; eta=eta,
+                                      normalization_region=equity_weights_normalization_region)
+        scc_regional = scc_regional .* weight
+    end
     scc = sum(scc_regional)
 
     if return_details
-        return (scc=scc, scc_regional=scc_regional, marginaldamage=marginaldamage, df=df, mm=mm)
+        return (scc=scc, scc_regional=scc_regional, marginaldamage=marginaldamage, df=df, mm=mm,
+                equity_weight=weight)
     end
     return scc
 end

@@ -4,7 +4,7 @@ This note documents `climate_fair_ensemble.csv`. The file is a parameter ensembl
 
 ## Prior
 
-The prior is built from the CMIP6-derived Leach et al. parameter tables supplied in `C:\Users\dongj\AppData\Local\Temp\claude\F--OneDrive-03researches-05SCC\40c8268c-0d5b-4b28-8a11-0a9dfae3ca35\scratchpad`. CO2 forcing, heat-response amplitudes, and heat-response timescales are drawn jointly with a Liu-West (2001) smoothed bootstrap over the 28 CMIP6 rows: `z' = z_bar + sqrt(1 - h^2) (z_i - z_bar) + h L eps`, with `L L' = Sigma_hat` and bandwidth `h = 0.05`. The shrinkage term makes the kernel variance-preserving, so the smoothed prior keeps the empirical mean and covariance exactly. Sampling the forcing and amplitude coefficients jointly is what preserves the CMIP6 `F2x`-`sum(q)` anticorrelation, which is part of the ECS distribution.
+The prior is built from the CMIP6-derived Leach et al. parameter tables. CO2 forcing, heat-response amplitudes, and heat-response timescales are drawn jointly with a Liu-West (2001) smoothed bootstrap over the 28 CMIP6 rows: `z' = z_bar + sqrt(1 - h^2) (z_i - z_bar) + h L eps`, with `L L' = Sigma_hat` and bandwidth `h = 0.05`. The shrinkage term makes the kernel variance-preserving, so the smoothed prior keeps the empirical mean and covariance exactly. Sampling the forcing and amplitude coefficients jointly is what preserves the CMIP6 `F2x`-`sum(q)` anticorrelation, which is part of the ECS distribution.
 
 `q1`, `q2`, `q3` are carried in log space and `f1`, `f2`, `f3` in raw space (`f1` is negative for one member). Two earlier parameterisations were rejected on measurement, both because of the five near-two-box members whose `d3` is 1e4-1e9 years and whose `q3` is 2.4e-06 to 3.4e-02:
 
@@ -29,7 +29,7 @@ The diagonal terms are 0.104, 0.104, 0.104, 0.109 degC, each the quadrature sum 
 
 Model structural error is what tau carries. It used to sit on the diagonal at 0.08 degC per increment, treated as independent between periods -- which is wrong, because a model that is structurally too slow in mid-century is systematically so rather than randomly so. tau is that same asserted 0.08 degC relocated, not enlarged. The correction matters because ECS and TCR variation moves all four increments together (member-wise correlation +0.99 among the first three), so the direction the metrics can see is exactly the common direction; treating four correlated-error metrics as independent shrank sigma on that direction by sqrt(4 / 1.52) = 1.62x. Pass `--shared-bias-tau 0` to recover the previous over-confident likelihood.
 
-The scored prior is written to `F:\OneDrive\03researches\05SCC\03Claim\data\unshared_parameters\climate_fair_ensemble_scored_prior.csv` and contains all candidates, parameter values, per-increment diagnostics, and unnormalized log likelihoods. The posterior CSV is a resampled ensemble, so `weight` is the equal consumption weight for each row; `likelihood_weight` keeps the normalized pre-resampling likelihood weight of the source candidate.
+The scored prior is written to `climate_fair_ensemble_scored_prior.csv` in the same directory and contains all candidates, parameter values, per-increment diagnostics, and unnormalized log likelihoods. The posterior CSV is a resampled ensemble, so `weight` is the equal consumption weight for each row; `likelihood_weight` keeps the normalized pre-resampling likelihood weight of the source candidate.
 
 ## Diagnostics
 

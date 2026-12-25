@@ -419,14 +419,16 @@ $$T^{state}_{c,t} = \underbrace{\frac{1}{30}\sum_{i=t-30}^{t-1} regtmp_{c,i}}_{\
 
 TFP 卷积截断在 s = 10 是合理的（ζ 指数衰减归零），但**资本存量有无限记忆**——10 年前的冲击通过投资渠道在 $\hat k$ 中留下伤痕，以速率 $\rho^t$ 缓慢愈合。若直接用 Solow 传播后的 $\hat y$ 核做 11 年截断卷积，会让第 11 年 GDP 瞬间跳回基准线。正确做法是把 TFP 卷积与资本递归**分离**：
 
-$$\begin{aligned} z_{c,t} &= \sum_{s=0}^{10} \zeta^G_s(t) \cdot \big(T^{global}_{t-s} - T^{global}_{ref}\big) + \sum_{s=0}^{10} \zeta^L_s(t) \cdot \nu_{c,t-s} && \text{（TFP：有限记忆卷积）} \\ \hat y_{c,t} &= z_{c,t} + \alpha_c \hat k_{c,t} && \text{（GDP 对数偏离）} \\ \hat k_{c,t+1} &= \rho_c \hat k_{c,t} + (1-\rho_c) \hat y_{c,t} && \text{（资本：无限记忆递归）} \end{aligned}$$
+$$\begin{aligned} z_{c,t} &= \sum_{s=0}^{S_t} \zeta^G_s(t) \cdot \big(T^{global}_{t-s} - T^{global}_{ref} + gv_{t-s}\big) + \sum_{s=0}^{S_t} \zeta^L_s(t) \cdot \nu^{local}_{c,t-s} && \text{（TFP：有限记忆卷积）} \\ \hat y_{c,t} &= z_{c,t} + \alpha_c \hat k_{c,t} && \text{（GDP 对数偏离）} \\ \hat k_{c,t+1} &= \rho_c \hat k_{c,t} + (1-\rho_c) \hat y_{c,t} && \text{（资本：无限记忆递归）} \end{aligned}$$
+
+其中 $S_t = \min(10,\ t - t_0)$，$t_0$ 为损害起始年，此前的温度不计入。
 
 两渠道的温度输入口径**不同**，这是实现的关键细节：
 
 | 渠道 | 输入 | 是否减参考年 | 理由 |
 |------|------|-------------|------|
-| 全球 G | $T^{global}_t - T^{global}_{ref}$ | **减**（ref = `bau_ref_year`，默认 2025，Base/Pulse 两轨共用） | 非平稳气候趋势，损害由状态偏移驱动 |
-| 局部 L | $\nu_{c,t} = region\_lv_{c,t}$ | **不减** | MESMER 天气噪声近似平稳、均值为零；若减 t₀ 会把参考年的一次随机热浪固化为永久强迫 |
+| 全球 G | $T^{global}_t - T^{global}_{ref} + gv_t$（`global_lv`，全球年际变率） | **减**（ref = `bau_ref_year`，默认 2025，Base/Pulse 两轨共用） | 非平稳气候趋势，损害由状态偏移驱动 |
+| 局部 L | $\nu^{local}_{c,t}$（`region_lv_local`，剔除全球变率后的局地天气） | **不减** | MESMER 天气噪声近似平稳、均值为零；若减 t₀ 会把参考年的一次随机热浪固化为永久强迫 |
 
 **"均值为零"现已严格成立（`open_issues.md` P1-13，2026-08-04 修复）**：MESMER 拟合出的 AR(2) 全球变率截距隐含 **+0.0192 °C** 的平稳均值，追查后确认它是**趋势估计的残渣、不是物理变率**——主因是 `train_gt_ic_OLSVOLC` 的火山回归**不带截距**（AOD 非负、系数为负，把 `gt` 整体压低 0.0263），次因是 LOWESS 在趋势曲率处的偏差。由于 `claim_damage` 把 `global_lv` 直接加到 `T_global` 上（P1-19），该残渣等价于一个永久的虚假强迫。
 
@@ -470,7 +472,7 @@ for k = 1:n
 
 `run_scc_mc` 在每次抽样中同时更换这四段，每段有独立的开关和随机数序列（§4.7）。模型只建一次，之后用 `update_param!` 原地换参数：`get_model` 装载参数约 2.84 s，FaIR 链本身约 0.17 s。
 
-主损害函数下，局地天气对 SCC 的影响很小（只换 seed 时约 0.19%）：Base/Pulse 共用同一条 ν，它在边际中相消，只经 30 年滚动的 `T_state` 起作用。BHM 是温度的二次式，ν 与脉冲升温的交叉项不会相消。
+主损害函数下，局地天气对 SCC 的影响很小（只换 seed 时约 0.19%）：Base/Pulse 共用同一条 ν，它在两轨的对数产出中相消，只经产出水平和 30 年滚动的 `T_state` 影响结果。BHM 是温度的二次式，ν 与脉冲升温的交叉项不会相消。
 
 **气候维度的量级**（早期版本的实测，ssp245，pulse 2030，积分至 2100，当时基准 SCC = 484.04）：TCR 扫 AR6 likely range（1.4–2.2）使 SCC 落在 **[357, 637]**；用 Leach et al. (2021) 分发的 28 个 CMIP6 逐模式参数则是 **[417, 1018]**（中位 566.9）。这比损害参数权重口径的 +5.1% 上界大一个数量级。实测 SCC 与 **TCR** 的相关为 +0.975、与 ECS 仅 +0.763——积分到 2100 时脉冲响应是瞬态而非平衡响应；换更远的截断年该结论需重测。
 
@@ -480,7 +482,7 @@ SCC 定义为：在年份 τ 额外排放 1 吨 CO₂ 所造成的、按社会�
 
 1. **Base 轨**：BAU 排放路径下运行完整模型；
 2. **Pulse 轨**：在 τ 年注入排放脉冲（默认 `pulse_size = 1e7` 吨，分摊到 10 年，单位换算 CO₂→C 乘 12/44），其余完全相同；
-3. **边际损害**：$MD_{c,t} = \dfrac{loss^{pulse}_{c,t} - loss^{base}_{c,t}}{pulse}$；
+3. **边际损害**：$MD_{c,t} = 10^6 \cdot \dfrac{loss^{pulse}_{c,t} - loss^{base}_{c,t}}{pulse}$（组件输出的 `loss` 单位为百万美元，因为人口以百万计）；
 4. **折现**：按含气候损害的 Base 轨人均收入增长率进行 Ramsey 贴现；当前 `eta` 与 `prtp` 为所有国家共用的标量，逐国逐年递推折现因子
 
 $$df_{c,t+1} = \frac{df_{c,t}}{1 + prtp + \eta \, g_{c,t}}, \qquad g_{c,t} = \frac{ypc_{c,t} - ypc_{c,t-1}}{ypc_{c,t-1}}$$
@@ -648,7 +650,13 @@ $\bar T^{global}$ 与 $\bar o_c$ 是 FaIR 全球温度与观测国家温度在 *
 
 连带后果：MESMER 的 `region_lt_inter`（γ）与 `climate_tempbase` 在前向段不再被使用，水平改由观测拟合（标准的 delta-change 偏差校正：保留 β 的敏感度模式、用观测校正水平），两者保留为诊断与 legacy 分支所用。
 
-以下分解式描述的是**前向段**；MESMER（Beusch et al.）把全球温度模拟成区域温度 = 线性趋势响应 + 随机天气变率：
+前向段（2025 年起）的生产公式以观测窗口（1995–2024 年）的均值为水平锚：
+
+$$T^{reg}_{c,t} = \overline{T}^{obs}_c + \beta_c \big(T^G_t - \overline{T}^G\big) + \nu_{c,t}$$
+
+其中 $\overline{T}^{obs}_c$ 与 $\overline{T}^G$ 分别是该窗口内国别观测温度和全球温度的均值。
+
+下面是 MESMER（Beusch et al.）的原始分解，以 1950 年为基准，只用于没有观测的 legacy 分支：
 
 $$T^{reg}_{c,t} = \underbrace{\beta_c (T^G_t - T^{G}_{1950}) + \gamma_c}_{ts\_lt\text{（趋势项）}} + \underbrace{tempbase_c}_{\text{1950 局地基准温度}} + \underbrace{\nu_{c,t}}_{region\_lv\text{（天气噪声）}}$$
 
@@ -740,8 +748,18 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 
 - `add_co2_pulse!(m, year; pulse_size, pulse_length)`：把 `emissionspulse` 加法器插在 `emissions` 与 `co2_cycle` 之间，pulse_size 吨 CO₂ 平摊 pulse_length（默认 10）年，换算为 GtC/yr（/1e9 × 12/44）；仅支持 CO₂ 通道；
 - `get_marginal_model(m; year, pulse_size, pulse_length)`：先运行 Base，`create_marginal_model` 复制出 Pulse 轨，写入 Base 的参考温度（B&K 的 `T0_global`、BHM 的 `T_ref`，§3.6、§4.5），再注入脉冲；`m` 的参数不被改写；
-- `compute_scco2(m; year, last_year, eta, prtp, pulse_size, pulse_length, return_details)`：由 `get_marginal_model` 构建双轨并运行，对活动损害组件（`claim_damage` 或 `bhm_damage`）的双轨 `loss` 做差分（×1e6，population 为 PWT 百万人口径），并按 Ramsey 因子（prtp + η·g，g 用含气候损害的 Base 轨 `ypc_new` 增长率，DICE 式内生折现）逐国折现加总；
-- 返回标量 SCC（\$/tCO₂，2021 PPP 美元）；`return_details=true` 时返回 `(scc, scc_regional, marginaldamage, df, mm)`，其中 `mm.base` 就是传入的 `m`。
+- `compute_scco2(m; year, last_year, eta, prtp, pulse_size, pulse_length, equity_weights, equity_weights_normalization_region, return_details)`：由 `get_marginal_model` 构建双轨并运行，对活动损害组件（`claim_damage` 或 `bhm_damage`）的双轨 `loss` 做差分（×1e6，population 为 PWT 百万人口径），并按 Ramsey 因子（prtp + η·g，g 用含气候损害的 Base 轨 `ypc_new` 增长率，DICE 式内生折现）逐国折现加总；
+- 返回标量 SCC（\$/tCO₂，2021 PPP 美元）；`return_details=true` 时返回 `(scc, scc_regional, marginaldamage, df, mm, equity_weight)`，其中 `mm.base` 就是传入的 `m`。
+
+**公平权重**（v2.5 起）：`equity_weights=true` 时，各国 SCC 乘以权重后再加总，
+
+$$SCC^{EW} = \sum_c w_c \, SCC^c, \qquad w_c = \left(\frac{y_{c,\tau}}{y_{ref}}\right)^{-\eta}$$
+
+$y_{c,\tau}$ 是脉冲年 $\tau$ 不含气候损害的人均 GDP（`ypc_baseline`），η 与折现所用的相同。$y_{ref}$ 由 `equity_weights_normalization_region` 指定：`0`（默认）为全球人口加权平均，`k` 为第 k 个区域，例如以美国为参考用 `findfirst(==("USA"), String.(Mimi.dim_keys(m, :regions)))`。返回的 `scc` 与 `scc_regional` 是加权后的值，`marginaldamage` 与 `df` 不含权重。
+
+选项名沿用 v1（来自 FUND），公式不同：v1 把每年的损害乘以按当年收入算的权重，再按纯时间偏好率折现，收入不含气候损害；现在折现与不加权时相同，用含损害的收入增长率，权重只在脉冲年乘一次。以全球平均收入为参考，用本版的模型和参数按 v1 公式计算，论文主设定（SSP1-2.6）为 805.88。
+
+`run_scc_mc(equity_weights=true)` 在全局表加两列：`scc_equity_weighted` 和 `equity_reference`（参考收入，`global` 或国家代码）；给出 `regional_path` 时，逐国表也加一列 `scc_equity_weighted`。原有的 `scc` 列不变，默认文件名加 `ew_` 一段，如 `scc_mc_ew_joint.csv`。
 
 ### 4.7 Monte Carlo 机制
 
@@ -760,9 +778,9 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 >
 > **四个维度各用独立 RNG，这是设计要求而非风格**：只有这样，关掉任一维时其余维的抽样序列才原样不动。由此三个口径共用同一串随机数（**共同随机数，common random numbers**），`joint − climate` 干净地只反映 θ 层、`joint − damage` 只反映气候层，抽样噪声大部分相消。独立跑三次就没有这个性质。
 >
-> **`mode` 标签由开关导出**（`_mc_mode_label`），不是独立参数——设成参数就会出现"标签写着 joint、开关只开了气候"这种不报错的自相矛盾状态。默认输出路径随之为 `results/scc_mc_<损害函数前缀><mode>.csv`（`_mc_file_tag`：`:BK_region` 无前缀、`:BK_global` 为 `bkglobal_`、`:BHM_global` 为 `bhm_`，模型选项、情景和年份取非默认值时各加一段），这些设定不同的运行互不覆盖。只换 seed 或只抽其中一两个气候维度时文件名不变，须自行给 `output_path`。
+> **`mode` 标签由开关导出**（`_mc_mode_label`），不是独立参数——设成参数就会出现"标签写着 joint、开关只开了气候"这种不报错的自相矛盾状态。默认输出路径随之为 `results/scc_mc_<损害函数前缀><mode>.csv`（`_mc_file_tag`：`:BK_region` 无前缀、`:BK_global` 为 `bkglobal_`、`:BHM_global` 为 `bhm_`，模型选项、情景、年份、固定的 `theta_id`、公平加权取非默认值时各加一段），这些设定不同的运行互不覆盖。只换 seed 或只抽其中一两个气候维度时文件名不变，须自行给 `output_path`。
 >
-> **④ 于 v2.3 推广到 BHM**：`run_scc_mc` 新增 `damage_function` / `income_state` / `capital_response` 三个直通 `get_model` 的开关（v2.4 又加 `local_channel` / `rho_mode`），BHM 的 SCC 区间从此也是"气候 × 损害"的联合区间。新增 `regional_path` 输出逐国 SCC；全局结果表记录所用的情景、年份和模型选项（逐国表只有 `draw, mode, ISO, scc`），并新增 `clipped_frac`：Base 轨从 `pulse_year` 到 `last_year`，人均收入触及上下限的国家-年占比。
+> **④ 于 v2.3 推广到 BHM**：`run_scc_mc` 新增 `damage_function` / `income_state` / `capital_response` 三个直通 `get_model` 的开关（v2.4 又加 `local_channel` / `rho_mode`），BHM 的 SCC 区间从此也是"气候 × 损害"的联合区间。新增 `regional_path` 输出逐国 SCC；全局结果表记录所用的情景、年份和模型选项（逐国表只有 `draw, mode, ISO, scc`，公平加权时多一列 `scc_equity_weighted`），并新增 `clipped_frac`：Base 轨从 `pulse_year` 到 `last_year`，人均收入触及上下限的国家-年占比。
 >
 > 三个口径 + 点估计构成 2×2 因子实验，用 `julia 03Claim/scripts/run_uncertainty_matrix.jl [n] [scenario]` 一次跑齐。
 >
@@ -1116,7 +1134,10 @@ scc = compute_scco2(m; year=2030, last_year=2100)
 
 **修改折现参数**
 - 改哪里：`compute_scco2(...; eta=, prtp=)` 调用实参；当前 API 接受所有国家共用的 `Float64` 标量。
-- 注意：折现只影响 SCC，不影响 BAU 损失路径；当前未实现逐国 `eta`/`prtp` 或 equity weighting。
+- 注意：折现只影响 SCC，不影响 BAU 损失路径；当前未实现逐国 `eta`/`prtp`。
+
+**公平加权**
+- 改哪里：`compute_scco2(...; equity_weights=true, equity_weights_normalization_region=0)`，公式见 §4.6。报告结果时要写明参考收入：它决定数值的高低。
 
 **增加新的不确定性维度**
 - B&K 管线：损害参数不确定性走 `damage_theta_base.csv` / `damage_theta_draws.csv`（由 `build_theta_draws_bootstrap.py` 生成）；气候不确定性走 FaIR 参数集合逐成员覆写（§3.5.2）。
