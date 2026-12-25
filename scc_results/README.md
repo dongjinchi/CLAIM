@@ -1,46 +1,46 @@
-# 各国碳社会成本（SCC）结果
+# Social cost of carbon (SCC) by country
 
-185 国在三个情景下的 SCC，以及公平加权后的结果。
+SCC of 185 countries under three scenarios, with and without equity weights.
 
-| 文件 | 内容 |
+| File | Contents |
 |---|---|
-| `global_scc.csv` | 全球 SCC，即 185 国之和 |
-| `country_scc_by_scenario.csv` | 各国 SCC：SSP1-2.6、SSP2-4.5、SSP3-7.0 |
-| `country_scc_equity_weighted.csv` | 同样三个情景下公平加权的各国 SCC |
-| `country_scc_map.png` | SSP1-2.6 下的全球地图 |
+| `global_scc.csv` | Global SCC, the sum over the 185 countries |
+| `country_scc_by_scenario.csv` | SCC by country under SSP1-2.6, SSP2-4.5 and SSP3-7.0 |
+| `country_scc_equity_weighted.csv` | Equity-weighted SCC by country under the same scenarios |
+| `country_scc_map.png` | World map under SSP1-2.6 |
 
-## 地图
+## Map
 
-边界采用 Natural Earth 中国版，台湾作为中国的一部分着色。模型沿用 Penn World Table 的经济体划分，表中台湾的数值单列（`TWN`）。图例括号内是表中的经济体数。
+Boundaries follow the China edition of Natural Earth, in which Taiwan is coloured as part of China. The model uses the economies of the Penn World Table, so the tables list the value for Taiwan separately (`TWN`). Numbers in brackets in the legend are the number of economies in the tables.
 
-## 设定
+## Settings
 
-- 单位：2021 PPP 美元/吨 CO₂。
-- 排放脉冲从 2025 年开始，损害计到 2100 年。
-- 纯时间偏好率 1.5%，边际效用弹性 1.45。
-- 模型选项：`damage_function=:BK_region, income_state=:none, capital_response=true, local_channel=false`。这与 `get_model` 的默认设定不同。
+- Unit: 2021 PPP US dollars per tonne of CO₂.
+- The emission pulse starts in 2025; damages are counted to 2100.
+- Pure rate of time preference 1.5%, elasticity of marginal utility 1.45.
+- Model options: `damage_function=:BK_region, income_state=:none, capital_response=true, local_channel=false`. These differ from the defaults of `get_model`.
 
-## 区间
+## Intervals
 
-`lower_66` 和 `upper_66` 是 1000 次联合抽样的第 16.7 和第 83.3 百分位，抽样同时覆盖气候和损害参数。各情景使用同一组抽样。
+`lower_66` and `upper_66` are the 16.7th and 83.3rd percentiles of 1,000 joint draws of climate and damage parameters. All scenarios use the same draws.
 
-全球区间先在每次抽样中对各国求和，再取百分位，因此不等于各国区间端点之和。
+The global interval is computed from the global sum in each draw, so it is not the sum of the country bounds.
 
-## 公平加权
+## Equity weights
 
-某国的权重 =（该国 2025 年人均 GDP ÷ 185 国人口加权平均）的 −1.45 次方。人均 GDP 不含气候损害。人均 GDP 越低，权重越大。
+The weight of a country is its GDP per capita in 2025 divided by the population-weighted mean of the 185 countries, raised to the power −1.45. GDP per capita excludes climate damages. Poorer countries have larger weights.
 
-## 字段
+## Columns
 
-| 字段 | 含义 |
+| Column | Meaning |
 |---|---|
-| `iso3`、`country` | 国家代码、国名 |
-| `ssp126_scc` 等 | 该情景下的点估计 |
-| `ssp126_lower_66`、`ssp126_upper_66` 等 | 66% 区间；在公平加权文件中为加权后的区间 |
-| `ssp126_gdp_per_capita_2025` 等 | 2025 年人均 GDP（2021 PPP 美元） |
-| `ssp126_equity_weight` 等 | 公平权重 |
-| `ssp126_scc_equity_weighted` 等 | 加权后的点估计 |
-| `equity_weighted` | 该行是否公平加权 |
-| `median` | 1000 次抽样的中位数 |
-| `countries_positive` | 点估计为正的国家数 |
-| `countries_interval_above_zero` | 66% 区间全部大于零的国家数 |
+| `iso3`, `country` | Country code and name |
+| `ssp126_scc` etc. | Point estimate under the scenario |
+| `ssp126_lower_66`, `ssp126_upper_66` etc. | 66% interval; weighted in the equity-weighted file |
+| `ssp126_gdp_per_capita_2025` etc. | GDP per capita in 2025 (2021 PPP US dollars) |
+| `ssp126_equity_weight` etc. | Equity weight |
+| `ssp126_scc_equity_weighted` etc. | Weighted point estimate |
+| `equity_weighted` | Whether the row is equity-weighted |
+| `median` | Median of the 1,000 draws |
+| `countries_positive` | Number of countries with a positive point estimate |
+| `countries_interval_above_zero` | Number of countries whose whole 66% interval is above zero |
