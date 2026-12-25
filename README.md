@@ -24,7 +24,7 @@ run(m)
 scc = compute_scco2(m; year=2030, last_year=2100)
 ```
 
-当前版本 **v2.6** 的自检值：
+当前版本 **v2.7** 的自检值：
 
 ```
 compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=2100);

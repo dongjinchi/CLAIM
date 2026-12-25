@@ -829,6 +829,17 @@ $$w_i \;\propto\; \frac{1}{1 + \sum_{j \neq i} \exp\!\left[-\left(S_{ij}/\sigma_
 
 > **两套网格并存，不可按下标混用**。② 走 MESMER v1.0.0 发布的 g025 网格（2957 陆地格点），③ 仍走 `export_grid_params.py` 自训练的 IPSL 原生网格（5940 格点）。原因是逐 ESM 复现变率需要 2957×2957 的局地化新息协方差（58 模式合计 2.66 GB），已按 P1-7 的实测（该渠道对 SCC 影响上界约 0.2%）决定不下载。故 ② 与 ③ 各有自己的权重矩阵：`climate_grid_weights_g025.csv` 与 `climate_grid_weights.csv`。`land_idx` 是位置下标不是坐标，两套混用不会报错、只会静默算错。
 
+**CH₄ 参数**（v2.7 起）：FaIR 参数组可以多带 4 列倍率，各列互相独立，缺省的列不影响模型，取 1 等于默认值。
+
+| 列 | 作用 |
+|---|---|
+| `ch4_life_scale` | 工业化前 CH₄ 寿命；τ、r0、rT、rA 同乘该倍率并重算 g0、g1。寿命的实际倍率在 0.5–1.5 之间与所给值相差不到 0.04%，2 倍时 0.24%，3 倍时约 2%；超过 3 倍会报错 |
+| `ch4_f_scale` | CH₄ 直接辐射强迫 |
+| `ch4_o3_scale` | CH₄ 导致的对流层臭氧强迫 |
+| `ch4_h2o_scale` | CH₄ 导致的平流层水汽强迫 |
+
+随包的 `climate_fair_ensemble.csv` 不含这 4 列。自备参数组可经 `run_scc_mc(ensemble_path=...)` 使用，必需列为 `member_id, source_member_id, ECS, TCR, q1–q3, d1–d3, f1–f3, r0, rU, rT, rA`；也可逐行传给 `apply_fair_member!`，模型若用自备的 `data_dir` 构建，须同时传 `fair_data_dir=joinpath(data_dir, "fair_data")`。
+
 `apply_fair_member!` 放在 `helper_fairv2.jl` 而非构建脚本里，是因为它被**两条路径共用**——构建集合时给候选打分、消费集合时写进完整模型。两边若各留一份拷贝，「集合成员」在两个阶段可能悄悄变成不同的东西且不报错。
 
 集合为 `unshared_parameters/climate_fair_ensemble.csv`（2000 成员），由 `03Claim/scripts/build_fair_constrained_ensemble.py` 生成：CMIP6 逐模式参数 → Liu–West 平滑自助先验 → 全记录四段升温增量 + 地球能量收支约束 → 加权重采样。方法与全部诊断见同目录的 `climate_fair_ensemble_method.md`。

@@ -554,10 +554,20 @@ cached_aci_defaults(fair_data_dir::AbstractString=default_fair_data_dir()) =
     get!(() -> aci_default_coefficients(fair_data_dir), _ACI_DEFAULTS,
          _file_key(joinpath(fair_data_dir, "default_indirect_radiative_forcing_parameters.csv")))
 
-# 【check_fair_ensemble】可选列要么整列给出，要么整列省略。只缺几行时，缺值的成员
-# 会沿用上一次抽样写进模型的系数，结果随抽样顺序变化，所以直接报错。
-const FAIR_OPTIONAL_COLUMNS = [:ari_so2, :ari_bc, :ari_oc, :aci_scale]
+# 【check_fair_ensemble】run_scc_mc 用到的必需列须齐全。可选列要么整列给出，要么整列
+# 省略。只缺几行时，缺值的成员会沿用上一次抽样写进模型的系数，结果随抽样顺序变化，
+# 所以直接报错。
+const FAIR_REQUIRED_COLUMNS = [:member_id, :source_member_id, :ECS, :TCR, :q1, :q2, :q3, :d1, :d2, :d3,
+                               :f1, :f2, :f3, :r0, :rU, :rT, :rA]
+const FAIR_OPTIONAL_COLUMNS = [:ari_so2, :ari_bc, :ari_oc, :aci_scale,
+                               :ch4_life_scale, :ch4_f_scale, :ch4_o3_scale, :ch4_h2o_scale]
+# 寿命倍率的适用范围。g0、g1 的近似在倍率更大时失效，再大会使 CH4 浓度溢出。
+const CH4_LIFE_SCALE_MAX = 3.0
+_check_ch4_life_scale(x) = 0.0 < x <= CH4_LIFE_SCALE_MAX ||
+    error("ch4_life_scale 须大于 0 且不超过 $(CH4_LIFE_SCALE_MAX)，收到 $(x)")
 function check_fair_ensemble(ens::AbstractDataFrame, path::AbstractString)
+    absent = [c for c in FAIR_REQUIRED_COLUMNS if !hasproperty(ens, c)]
+    isempty(absent) || error("$(path) 缺少必需列：$(join(absent, "、"))")
     for c in FAIR_OPTIONAL_COLUMNS
         hasproperty(ens, c) || continue
         bad = count(x -> ismissing(x) || !isfinite(x), ens[!, c])
@@ -565,15 +575,55 @@ function check_fair_ensemble(ens::AbstractDataFrame, path::AbstractString)
     end
     ari = [hasproperty(ens, c) for c in (:ari_so2, :ari_bc, :ari_oc)]
     all(ari) || !any(ari) || error("$(path)：ari_so2、ari_bc、ari_oc 三列须同时给出或同时省略")
+    hasproperty(ens, :ch4_life_scale) && foreach(_check_ch4_life_scale, ens.ch4_life_scale)
     return nothing
 end
+
+# 【ch4_default_coefficients】CH4 气体循环与强迫的默认值，与 update_MimiFAIR2_params!
+# 读同一组 CSV。集合成员携带的是倍率，需乘在这些默认值上。
+function ch4_default_coefficients(fair_data_dir::AbstractString=default_fair_data_dir())
+    gas_p = DataFrame(load(joinpath(fair_data_dir, "default_gas_cycle_parameters.csv"), skiplines_begin=6))
+    irf_p = DataFrame(load(joinpath(fair_data_dir, "default_indirect_radiative_forcing_parameters.csv"), skiplines_begin=7))
+    p = only(eachrow(filter(:gas_name => ==("methane"), gas_p)))
+    pick(effect) = only(eachrow(irf_p[irf_p.indirect_forcing_effect .== effect, :]))
+    o3, h2o = pick("methane|o3"), pick("methane|strat_h2o")
+    return (a=Float64[p.a1, p.a2, p.a3, p.a4], τ=Float64[p.tau1, p.tau2, p.tau3, p.tau4],
+            r0=Float64(p.r0), rT=Float64(p.rT), rA=Float64(p.rA),
+            f=Float64[p.f1, p.f2, p.f3], o3_f=Float64[o3.f1, o3.f2, o3.f3],
+            h2o_f=Float64[h2o.f1, h2o.f2, h2o.f3])
+end
+
+const _CH4_DEFAULTS = Dict{Any,Any}()
+cached_ch4_defaults(fair_data_dir::AbstractString=default_fair_data_dir()) =
+    get!(() -> ch4_default_coefficients(fair_data_dir), _CH4_DEFAULTS,
+         (_file_key(joinpath(fair_data_dir, "default_gas_cycle_parameters.csv")),
+          _file_key(joinpath(fair_data_dir, "default_indirect_radiative_forcing_parameters.csv"))))
 
 # 【apply_fair_member!】把 climate_fair_ensemble.csv 的一行写进已建好的模型。
 # 覆写点均为普通 update_param!，生产组件无需改动。
 # 气溶胶列（ari_so2/ari_bc/ari_oc/aci_scale）允许缺省：缺省时保持默认值，
 # 行为与引入气溶胶抽样之前完全一致。
+#
+# CH4 的 4 个倍率列同样允许缺省，且互相独立；缺省的列不触碰模型，取 1 等于默认值：
+#   ch4_life_scale s —— τ、r0、rT、rA 同乘 s 并重算 g0、g1，即工业化前寿命乘 s，
+#                       状态反馈的相对强度不变。g0、g1 是近似式，寿命的实际倍率
+#                       在 s = 0.5–1.5 时与 s 相差不到 0.04%，s = 2 时 0.24%，s = 3 时 2%；
+#   ch4_f_scale、ch4_o3_scale、ch4_h2o_scale —— CH4 直接强迫、CH4 致对流层 O3、
+#                       CH4 致平流层水汽的系数倍率。
+#
 # fair_data_dir 须与建模时一致，倍率列乘在该目录的默认系数上。
 function apply_fair_member!(m, row; fair_data_dir::AbstractString=default_fair_data_dir())
+    # 列不存在 = 不触碰模型；列存在而值无效则报错，否则模型会留着上一个成员的系数。
+    function _has(name)
+        hasproperty(row, name) || return false
+        x = getproperty(row, name)
+        !ismissing(x) && isfinite(x) || error("FaIR 成员的 $(name) 没有有效值：可选列要么给出数值，要么整列省略")
+        return true
+    end
+    # 先全部核对再写模型，报错时模型保持原样
+    foreach(_has, FAIR_OPTIONAL_COLUMNS)
+    _has(:ch4_life_scale) && _check_ch4_life_scale(row.ch4_life_scale)
+
     update_param!(m, :temperature, :q, [Float64(row.q1), Float64(row.q2), Float64(row.q3)])
     update_param!(m, :temperature, :decay_factor,
                   exp.(-1.0 ./ [Float64(row.d1), Float64(row.d2), Float64(row.d3)]))
@@ -584,13 +634,6 @@ function apply_fair_member!(m, row; fair_data_dir::AbstractString=default_fair_d
     update_param!(m, :co2_cycle, :rT_co2, Float64(row.rT))
     update_param!(m, :co2_cycle, :rA_co2, Float64(row.rA))
 
-    # 列不存在 = 不触碰模型；列存在而值无效则报错，否则模型会留着上一个成员的系数。
-    function _has(name)
-        hasproperty(row, name) || return false
-        x = getproperty(row, name)
-        !ismissing(x) && isfinite(x) || error("FaIR 成员的 $(name) 没有有效值：可选列要么给出数值，要么整列省略")
-        return true
-    end
     if _has(:ari_so2)
         update_param!(m, :radiative_forcing, :so2_f, [0.0, Float64(row.ari_so2), 0.0])
         update_param!(m, :radiative_forcing, :bc_f, [0.0, Float64(row.ari_bc), 0.0])
@@ -603,6 +646,24 @@ function apply_fair_member!(m, row; fair_data_dir::AbstractString=default_fair_d
         update_param!(m, :radiative_forcing, :bc_aci_f, [0.0, λ * d.bc_f2, 0.0])
         update_param!(m, :radiative_forcing, :oc_aci_f, [0.0, λ * d.oc_f2, 0.0])
     end
+    if _has(:ch4_life_scale)
+        s = Float64(row.ch4_life_scale)
+        c = cached_ch4_defaults(fair_data_dir)
+        τ = s .* c.τ
+        g0, g1 = calculate_g0_g1(c.a, τ)
+        update_param!(m, :ch4_cycle, :τ_ch4, τ)
+        update_param!(m, :ch4_cycle, :g0_ch4, g0)
+        update_param!(m, :ch4_cycle, :g1_ch4, g1)
+        update_param!(m, :ch4_cycle, :r0_ch4, s * c.r0)
+        update_param!(m, :ch4_cycle, :rT_ch4, s * c.rT)
+        update_param!(m, :ch4_cycle, :rA_ch4, s * c.rA)
+    end
+    _has(:ch4_f_scale) && update_param!(m, :radiative_forcing, :ch4_f,
+                                        Float64(row.ch4_f_scale) .* cached_ch4_defaults(fair_data_dir).f)
+    _has(:ch4_o3_scale) && update_param!(m, :radiative_forcing, :ch4_o3_f,
+                                         Float64(row.ch4_o3_scale) .* cached_ch4_defaults(fair_data_dir).o3_f)
+    _has(:ch4_h2o_scale) && update_param!(m, :radiative_forcing, :ch4_h2o_f,
+                                          Float64(row.ch4_h2o_scale) .* cached_ch4_defaults(fair_data_dir).h2o_f)
     return nothing
 end
 
