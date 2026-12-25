@@ -24,15 +24,15 @@ run(m)
 scc = compute_scco2(m; year=2030, last_year=2100)
 ```
 
-本快照的自检值：
+当前版本 **v2.1** 的自检值：
 
 ```
 compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=2100);
-              year=2030, last_year=2100)  ==  690.4507205341098
+              year=2030, last_year=2100)  ≈  716.2687962
 ```
 
-**拿到本包后请先跑这一行。** 数值不符说明数据不完整或 Julia/依赖版本不同，
-先解决它再看别的结果。
+**拿到本包后请先跑这一行。** 前 8 位有效数字不符，说明数据不完整或 Julia/依赖版本不同，
+先解决它再看别的结果。各版本的改动与自检值见 `SNAPSHOT.md`。
 
 `src/MimiCLAIM.ipynb` 是**面向用户的主入口**，内含完整的建模、绘图与
 不确定性分析流程；`src/MimiCLAIM.jl` 是给脚本调用的精简库入口，两者的
@@ -45,9 +45,9 @@ compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=21
 ## 2. 目录
 
 ```
-06CLAIM/
+CLAIM/
 ├── README.md               本文件
-├── SNAPSHOT.md             这份快照的来源与口径（**引用数字前先读**）
+├── SNAPSHOT.md             版本记录、自检值与口径（**引用数字前先读**）
 ├── CLAIM_model_guide.md    模型构建 / 运行 / SCC 的完整指南
 ├── src/                    模型本体（组件 + helper + 两个入口）
 │   ├── MimiCLAIM.ipynb   主入口（notebook）
@@ -69,12 +69,12 @@ compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=21
 
 ## 3. 两档发行：基础包与可选组件
 
-整个包里有**一个** 110 MB 的大文件，而它只服务于一个功能。所以分两档：
+整个包里有**一个** 115 MB 的大文件，而它只服务于一个功能。所以分两档：
 
 | 档 | 体积 | 能做什么 |
 |---|---|---|
-| **基础包** | **约 74 MB** | 建模、跑任意情景、点估计、**SCC**、逐国损失、notebook 的全部图表 |
-| **+ 可选组件** | +110 MB | 额外可跑**外层不确定性 MC**（气候 / 损害 / 联合三个口径） |
+| **基础包** | **约 79 MB** | 建模、跑任意情景、点估计、**SCC**、逐国损失、notebook 的全部图表 |
+| **+ 可选组件** | +115 MB | 额外可跑**外层不确定性 MC**（气候 / 损害 / 联合三个口径） |
 
 可选组件就是这一个文件：
 
@@ -95,7 +95,7 @@ data/unshared_parameters/climate_grid_innov_chol.csv
 模型跑基准与脉冲两轨用的是**已经生成好**的 `climate_region_lv.csv` 等国家级序列，
 所以 `get_model` / `run` / `compute_scco2` 完全不碰这个文件。
 
-**这一点是实测的，不是推断**：把该文件删掉后重跑，SCC 仍是 `690.4507205341098`，
+**这一点是实测的，不是推断**：把该文件删掉后重跑，SCC
 与完整包逐位一致；而外层 MC 的入口会明确报
 `missing MESMER grid parameter file: ...climate_grid_innov_chol.csv`。
 
@@ -119,9 +119,9 @@ data/unshared_parameters/climate_grid_innov_chol.csv
 都在核算边界之外。文献里那些很大的死亡率 SCC 几乎全部来自 VSL，**与本模型口径不同，
 不可直接相加或比较**。
 
-**② 点估计不得单独引用。** SCC 对参数是非线性的，均值不等于点估计
-（实测 Jensen 缺口 +1.7%）。而且损害层的分布**左尾过零**：
-$P(\mathrm{SCC}<0)=6.7\%$。报点估计时必须同时报期望与区间。
+**② 点估计不得单独引用。** 损害参数的不确定性很大：默认设定下
+1000 次损害参数抽样的均值为 718，90% 区间为 −82 至 1330，**左尾过零**，
+$P(\mathrm{SCC}<0)=7.2\%$。报点估计时必须同时报均值与区间。
 
 **③ 现有区间仍不是完整不确定性区间。** 外层 MC 抽的是 6 个 pooled 回归系数与
 气候层，**国别核形状参数 `B`/`D` 在传播中被冻结**；气候层本身也是下界
@@ -142,6 +142,8 @@ ssp119 为 1.2974）。乘法缩放精确保留净零年份，但**低排放情�
 ---
 
 ## 5. 已知的结构性限制
+
+表中的百分比为 v2 参数下的实测值。
 
 | 限制 | 后果 |
 |---|---|

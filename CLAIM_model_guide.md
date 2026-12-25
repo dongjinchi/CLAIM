@@ -119,8 +119,8 @@ raw_merged.dta ──► 02_lp_regression.do（Stata）
         │         lp_imputed.csv （185 国 θ_c(h) + 国家级 SE，Driscoll–Kraay 渐近）
         │         temp_irf.csv   （温度自身 IRF φ^T）
         ▼
-02d_bootstrap_lp.do（年份块 bootstrap，R=300，块长 10）
-        │   产出: lp_bootstrap_bl10.csv（300 × 11 replicate）
+02d_bootstrap_lp.do（年份块 bootstrap，R=1000，块长 15）
+        │   产出: lp_bootstrap_bl15.csv（1000 × 11 replicate）
         ▼
 02e_lp_imputed_bootstrap.py
         │   产出: lp_imputed_boot.csv（θ 两列逐位不变，只换 SE 两列）
@@ -136,7 +136,6 @@ raw_merged.dta ──► 02_lp_regression.do（Stata）
         │         data/unshared_parameters/damage_weights.csv
         │         data/unshared_parameters/damage_theta_base.csv
         │         data/unshared_parameters/damage_theta_draws.csv
-        │         data/unshared_parameters/damage_cholesky.csv
         │   另: prepare_national_inputs.py → shared_parameters/ 与 unshared_parameters/ CSV
         ▼
 [CMIP6 tas] ─► mesmer_data/export_grid_params.py（MESMER 训练，网格级 β/γ/AR 参数）
@@ -446,7 +445,7 @@ $$y_{c,t} = y^{baseline}_{c,t} \cdot \exp(\hat y_{c,t}), \qquad loss_{c,t} = \bi
 
 #### 3.5.1 因子化平滑 MVN（损害参数层）
 
-> **口径提示（2026-08-06）**：本小节描述的共享 Z 抽样**已不是生产口径**。生产的 `damage_theta_draws.csv` 现在装的是 year-block bootstrap 的 replicate（300 条），跨 horizon 相关是实测的 **+0.42**，而不是下面推导出的 ±1。本小节保留，因为它解释了为什么这个近似曾是必要的、以及它到底假设了什么——**这些是理解 bootstrap 修正了什么的前提**。完整推导与新旧对比见 `damage_uncertainty_guide.md` §7–§9。
+> **口径提示（2026-08-06）**：本小节描述的共享 Z 抽样**已不是生产口径**。生产的 `damage_theta_draws.csv` 现在装的是 year-block bootstrap 的 replicate（1000 条），跨 horizon 相关是实测的 **+0.42**，而不是下面推导出的 ±1。本小节保留，因为它解释了为什么这个近似曾是必要的、以及它到底假设了什么——**这些是理解 bootstrap 修正了什么的前提**。完整推导与新旧对比见 `damage_uncertainty_guide.md` §7–§9。
 
 对第 m 次抽样，生成**单个** 6 维标准正态 $Z^{(m)} \sim \mathcal N(0, I_6)$，被全部 11 个 horizon 共享：
 
@@ -457,7 +456,7 @@ $$\vec\theta^{(m)}_h = \vec\theta^{base}_h + L_h Z^{(m)}, \qquad L_h = \text{Cho
 
 **为什么不能改成跨 horizon 独立抽样**（这条对 bootstrap 口径同样成立，因为它约束的是"能不能逐点独立抽"，不是"相关取多少"）：若每个 h 各抽一个 $Z_h$，抽出的 IRF 将呈剧烈的高频上下锯齿——数值试验显示路径粗糙度比共享 Z 差约一个数量级。这种锯齿 θ 序列喂入 §3.3.4 的闭式 OLS 后，$C$ 的反演解会极度不稳定（残差 $R_h$ 被锯齿噪声主导，投影系数在边界间跳动），进而在动态状态更新中逐年放大，可能导致整条损害路径崩溃。共享 Z 的经济含义是保留"同一场估计误差冲击下，各 horizon 的系数同涨同跌"的平滑扰动结构——它模拟的是**整条 IRF 曲线**的抽样不确定性，而非逐点独立噪声。
 
-注意抽的是 **pooled** 系数——国家异质性由运行时的 $T^{state}, Y^{state}$ 投影内生产生，因此 `damage_theta_base.csv` / `damage_theta_draws.csv` 不含国家维度。共享 Z 时是 1000 × 11 × 6；**生产的 bootstrap 表是 300 × 11 × 6**，抽样数上限由 replicate 数 $R$ 决定，`n` 超限会报错而非静默截断。
+注意抽的是 **pooled** 系数——国家异质性由运行时的 $T^{state}, Y^{state}$ 投影内生产生，因此 `damage_theta_base.csv` / `damage_theta_draws.csv` 不含国家维度。共享 Z 时是 1000 × 11 × 6；**生产的 bootstrap 表是 1000 × 11 × 6**，抽样数上限由 replicate 数 $R$ 决定，`n` 超限会报错而非静默截断。
 
 #### 3.5.2 嵌套 Monte Carlo（气候 × 损害）
 
@@ -738,7 +737,7 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 | ① 全球平均温升响应 | `climate_fair_ensemble.csv` 的成员（热响应 q/d、CO₂ 强迫 f、碳循环 r、气溶胶 ari/aci） | `helper_fairv2.jl::apply_fair_member!` | `sample_fair` |
 | ② 降尺度的**升温模式** | `climate_ltcoef_ensemble.csv` 的 58 个 CMIP6 模式（国家级 β） | `helper_mc.jl::apply_region_lt!` | `sample_esm` |
 | ③ 降尺度的**内部变率** | MESMER 局地变率实现，逐抽样换 seed | `helper_mc.jl::apply_region_lv!` | `sample_mesmer` |
-| ④ **损害参数 θ** | `damage_theta_draws.csv` 的 pooled 系数抽样（生产：300 条 year-block bootstrap replicate） | `helper_mc.jl::apply_theta!` | `sample_theta` |
+| ④ **损害参数 θ** | `damage_theta_draws.csv` 的 pooled 系数抽样（生产：1000 条 year-block bootstrap replicate） | `helper_mc.jl::apply_theta!` | `sample_theta` |
 
 > **④ 于 2026-08-06 加入（§6.3 H2 / R24）**。此前 θ 只能靠外部循环 `get_model(theta_id=i)` 重建模型来换，于是气候层与损害层永远各跑各的，拿不到联合区间。改为原地 `update_param!` 后，逐抽样换 θ 的代价可以忽略（`get_model` 要 2.84 s，`run` 只要 0.17 s）。
 >
@@ -836,9 +835,9 @@ $$w_i \;\propto\; \frac{1}{1 + \sum_{j \neq i} \exp\!\left[-\left(S_{ij}/\sigma_
 |------|------------|------|
 | `build_observed_emissions.py` | `01data/emissions/{edgar,ceds,gfed}` + 原始 RCMIP → `data/fair_data/rcmip_ssp*_..._rebased_obs.csv`（5 个） | **模型排放输入的观测校正**（§4.1.1）：2016–2024 换实测、2025+ 按 2024 实测水平重基准。`--fair_dir` 把产物导向别处（clean-output 测试用），出处始终读生产目录的原始 RCMIP。改了上游清单版本就要重跑，并更新 `test_fair_emissions_integrity.py` 的 `EXPECTED_MD5_OBS` |
 | `precompute_basis.py` | damage_params + struct_params + temp_irf + **lp_imputed_boot** → `data/unshared_parameters/damage_basis.csv` | 每国每渠道算 Z₁/Z₂（纯核）、Ztilde（φ 卷积后）、Y₁/Y₂（Solow 传播后）双基底 + 逆方差权重。**`--lp_imputed` 必须与拟合 `damage_params.csv` 时用的是同一份**——它决定 `damage_weights.csv`，给错不会报错，只会让基底与参数不同源 |
-| `precompute_cholesky.py` | lp_main → `data/unshared_parameters/damage_cholesky.csv` | 组装 11 个 6×6 Σ_h（含跨渠道块），robust Cholesky（对称化 + jitter） |
+| `precompute_cholesky.py` | lp_main → `data/unshared_parameters/damage_cholesky.csv` | 组装 11 个 6×6 Σ_h（含跨渠道块），robust Cholesky（对称化 + jitter）。**历史口径**，产物不随包分发 |
 | `precompute_mvn_draws.py` | lp_main → `data/unshared_parameters/damage_theta_base.csv` + `damage_theta_draws.csv` | 因子化平滑抽样：1000 × Z⁽ᵐ⁾ 共享展开为 (1000, 11, 6) θ 数组。**历史口径**——生产的 `damage_theta_draws.csv` 现在由下一行的脚本产出 |
-| `build_theta_draws_bootstrap.py` | `lp_bootstrap_bl10.csv` → `damage_theta_draws_bootstrap.csv` | **生产口径的 Σ_θ**：300 条 replicate 重新居中到点估计（只取离散度不取位置），块长只允许 10/15。复制成 `damage_theta_draws.csv` 才生效，这一步是人做的决定 |
+| `build_theta_draws_bootstrap.py` | `lp_bootstrap_bl15.csv` → `damage_theta_draws_bootstrap.csv` | **生产口径的 Σ_θ**：1000 条 replicate 重新居中到点估计（只取离散度不取位置），块长只允许 10/15。复制成 `damage_theta_draws.csv` 才生效，这一步是人做的决定 |
 | `prepare_national_inputs.py` | struct_params + analysis.dta + berkeley_full.dta + **`--temperature_cache`（必需）** → `shared_parameters/*.csv` + `unshared_parameters/*.csv` | 生成 185 国维度的非 SSP 模型输入；`climate_T_global.csv` 直接取 `berkeley_full.dta::berk_anom`；`climate_regtmp_observed.csv`（1950–2024 观测国家温度，§4.2）由 `build_regtmp_observed` 从 `country_temperature_berkeley_grid_pw.csv` + `TEMPERATURE_PROXY` 生成。**`--temperature_cache` 自 2026-08-06 起为必需参数**（`open_issues.md` R19）：漏传曾只是不写观测文件，模型端 `@warn` 一句就退回 P1-15/P1-16 已否决的单年 1950 锚。合成数据测试用 `--allow_missing_temperature_cache` 显式豁免。人口与人均增长率路径由 `01data/ssp/` 生成。**不再生成** MESMER 的三个国家级 climate 文件，改为 `check_national_climate_inputs` 只校验：β/γ 为零、`region_lv`/`region_lv_local` 恒零、`global_lv` 恒零或缺国家一律报错 |
 | `build_mesmer_country_weights.py` | `climate_grid_geometry.csv` + GlobPOP + `world_countries.shp` → `unshared_parameters/climate_grid_weights.csv` + `_manifest.csv` | 185×N 稀疏人口权重矩阵（§4.2.1）。GlobPOP 读取、point-in-polygon 与 `TEMPERATURE_PROXY` 均从 `02regression/01scripts/build_country_temperature.py` 导入，结构上保证与 `lctmp_bkly_pw` 同源。同时写出**坐标指纹侧车**（`open_issues.md` R20）：`land_idx` 是位置下标，只比格点数挡不住"同维度、坐标错位"，`helper_mesmer.jl` 加载 W 前会比对该指纹 |
 | `precompute_mvn_draws.py` 等的 `test_*.py` | — | pytest 单测：CSV 结构、权重、国家键一致性、MESMER 聚合、状态中心 |
