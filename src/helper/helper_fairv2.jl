@@ -547,16 +547,33 @@ function aci_default_coefficients(fair_data_dir::AbstractString=default_fair_dat
     return (so2_f1=Float64(so2.f1), bc_f2=Float64(bc.f2), oc_f2=Float64(oc.f2))
 end
 
-const _ACI_DEFAULTS = Ref{Any}(nothing)
-cached_aci_defaults() = (_ACI_DEFAULTS[] === nothing &&
-                         (_ACI_DEFAULTS[] = aci_default_coefficients());
-                         _ACI_DEFAULTS[])
+# 按文件与修改时间缓存：不同 data_dir 的默认系数可以不同，改过文件后也要重读。
+_file_key(path::AbstractString) = (abspath(path), mtime(path))
+const _ACI_DEFAULTS = Dict{Any,Any}()
+cached_aci_defaults(fair_data_dir::AbstractString=default_fair_data_dir()) =
+    get!(() -> aci_default_coefficients(fair_data_dir), _ACI_DEFAULTS,
+         _file_key(joinpath(fair_data_dir, "default_indirect_radiative_forcing_parameters.csv")))
+
+# 【check_fair_ensemble】可选列要么整列给出，要么整列省略。只缺几行时，缺值的成员
+# 会沿用上一次抽样写进模型的系数，结果随抽样顺序变化，所以直接报错。
+const FAIR_OPTIONAL_COLUMNS = [:ari_so2, :ari_bc, :ari_oc, :aci_scale]
+function check_fair_ensemble(ens::AbstractDataFrame, path::AbstractString)
+    for c in FAIR_OPTIONAL_COLUMNS
+        hasproperty(ens, c) || continue
+        bad = count(x -> ismissing(x) || !isfinite(x), ens[!, c])
+        bad == 0 || error("$(path) 的 $(c) 列有 $(bad) 行缺值：可选列要么整列给出，要么整列省略")
+    end
+    ari = [hasproperty(ens, c) for c in (:ari_so2, :ari_bc, :ari_oc)]
+    all(ari) || !any(ari) || error("$(path)：ari_so2、ari_bc、ari_oc 三列须同时给出或同时省略")
+    return nothing
+end
 
 # 【apply_fair_member!】把 climate_fair_ensemble.csv 的一行写进已建好的模型。
 # 覆写点均为普通 update_param!，生产组件无需改动。
 # 气溶胶列（ari_so2/ari_bc/ari_oc/aci_scale）允许缺省：缺省时保持默认值，
 # 行为与引入气溶胶抽样之前完全一致。
-function apply_fair_member!(m, row)
+# fair_data_dir 须与建模时一致，倍率列乘在该目录的默认系数上。
+function apply_fair_member!(m, row; fair_data_dir::AbstractString=default_fair_data_dir())
     update_param!(m, :temperature, :q, [Float64(row.q1), Float64(row.q2), Float64(row.q3)])
     update_param!(m, :temperature, :decay_factor,
                   exp.(-1.0 ./ [Float64(row.d1), Float64(row.d2), Float64(row.d3)]))
@@ -567,8 +584,13 @@ function apply_fair_member!(m, row)
     update_param!(m, :co2_cycle, :rT_co2, Float64(row.rT))
     update_param!(m, :co2_cycle, :rA_co2, Float64(row.rA))
 
-    _has(name) = hasproperty(row, name) && !ismissing(getproperty(row, name)) &&
-                 isfinite(Float64(getproperty(row, name)))
+    # 列不存在 = 不触碰模型；列存在而值无效则报错，否则模型会留着上一个成员的系数。
+    function _has(name)
+        hasproperty(row, name) || return false
+        x = getproperty(row, name)
+        !ismissing(x) && isfinite(x) || error("FaIR 成员的 $(name) 没有有效值：可选列要么给出数值，要么整列省略")
+        return true
+    end
     if _has(:ari_so2)
         update_param!(m, :radiative_forcing, :so2_f, [0.0, Float64(row.ari_so2), 0.0])
         update_param!(m, :radiative_forcing, :bc_f, [0.0, Float64(row.ari_bc), 0.0])
@@ -576,7 +598,7 @@ function apply_fair_member!(m, row)
     end
     if _has(:aci_scale)
         λ = Float64(row.aci_scale)
-        d = cached_aci_defaults()
+        d = cached_aci_defaults(fair_data_dir)
         update_param!(m, :radiative_forcing, :so2_aci_f, [λ * d.so2_f1, 0.0, 0.0])
         update_param!(m, :radiative_forcing, :bc_aci_f, [0.0, λ * d.bc_f2, 0.0])
         update_param!(m, :radiative_forcing, :oc_aci_f, [0.0, λ * d.oc_f2, 0.0])

@@ -33,7 +33,7 @@ include("helper/helper_mc.jl")
 #          temperature），全球温度距平由 RCMIP `scenario` 排放情景内生产生，
 #          temperature:T 连接 climateregional.inputtemp 与 claim_damage.T_global；
 #          T0_global 传 NaN，由 claim_damage 在运行时取 damage_start_year 当年
-#          温度（SCC 计算时由 compute_scco2 覆写为 Base/Pulse 共用参考温度）。
+#          温度（SCC 计算时 Pulse 轨沿用 Base 轨的值，见 helper_scc.jl）。
 #          初始条件文件为 1950 年口径，故默认 start_year=1950 完成 spin-up。
 #   :csv  沿用 shared_parameters/climate_T_global.csv 的外生温度路径
 #         （历史值平推，仅用于损害模块的独立试运行与 smoke 测试）。
@@ -54,7 +54,7 @@ include("helper/helper_mc.jl")
 function get_model(resolution::Symbol; climate::Symbol=:fair, scenario::String="ssp245",
                    damage_function::Symbol=:BK_region, income_state::Symbol=:dynamic,
                    capital_response::Bool=true,
-                   theta_id::Int=0, start_year::Int=(climate == :fair ? 1950 : 2020),
+                   theta_id::Int=0, start_year::Int=1950,
                    end_year::Int=2150,
                    data_dir::AbstractString=joinpath(@__DIR__, "..", "data"), bau_ref_year::Int=2025,
                    TCR::Float64=1.79, RWF::Float64=0.552, F2x::Float64=3.759,
@@ -106,8 +106,12 @@ function get_model(resolution::Symbol; climate::Symbol=:fair, scenario::String="
                                   climate=climate, damage_function=damage_function,
                                   income_state=income_state, capital_response=capital_response)
     else
+        # theta_id 在 BHM 分支里索引 bhm_quadratic_draws.csv（国家聚类 bootstrap），
+        # 与 claim_damage 分支索引 damage_theta_draws.csv 同义：两处都是"第几条
+        # 损害参数抽样"。共用一个关键字，外层 MC 才不需要为损害函数分叉。
         update_bhm_damage_params!(m; data_dir=data_dir, years=years, regions=regions,
-                                  start_year=start_year, bau_ref_year=bau_ref_year)
+                                  start_year=start_year, bau_ref_year=bau_ref_year,
+                                  draw_id=theta_id)
     end
     return m
 end

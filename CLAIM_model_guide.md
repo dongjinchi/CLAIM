@@ -50,8 +50,7 @@ CLAIM 是一个基于 Julia **Mimi 框架**构建的集成评估模型（Integra
 | 状态依赖 | 借鉴 Nath et al. 思路，让温度响应系数 θ 依赖于国家气候态 barT 与初始收入 lny0，随升温动态演化 |
 | 逐国损害核 | 185 国各自反演结构损害核 ζ（而非单一全球核） |
 | Solow 资本动态 | 在本项目自有的"非平稳资本动态框架"（Solow 线性化）下重新回收 ζ，避免直接借用 B&K 在 Ramsey 动态下回收的参数造成核错配 |
-| 不确定性传播 | LP 系数的 6×6 联合协方差 + **秩-6 因子化平滑** MVN 抽样 + 外层气候 Monte Carlo。**不是完整不确定性区间**：形状参数 $B/D$ 与校准常数 $
-u$ 被冻结、气候×损害联合嵌套 MC 尚未实现，见 `open_issues.md` §6.2 R23/R24 与 P1-8 |
+| 不确定性传播 | 损害参数的 year-block bootstrap 抽样（1000 次），与 FaIR 参数、升温模式、局地天气联合抽样（§3.5.2）。**不是完整不确定性区间**：形状参数 $B/D$ 与校准常数 $\nu$ 被冻结 |
 
 ### 1.3 当前模型范围
 
@@ -64,7 +63,7 @@ u$ 被冻结、气候×损害联合嵌套 MC 尚未实现，见 `open_issues.md`
 | 函数形式 | B&K ζ_s 水平损害核卷积；BHM 二次绝对温度增长损害用于对比 |
 | 空间分辨率 | 国家级 185 国（ISO3） |
 | 时间结构 | TFP 核 11 年记忆 + Solow 资本无限记忆 |
-| 不确定性 | 因子化 MVN + 嵌套 MC |
+| 不确定性 | bootstrap 损害参数 + 联合 Monte Carlo（§3.5.2） |
 
 ### 1.4 快速开始
 
@@ -168,10 +167,10 @@ BAU 损失路径 + SCC（全球 gsc / 分国 rsc）
 |------|------|------|--------------|
 | `barT_s` | 国家 1950–1979 气候态 | **绝对温度**（°C） | `analysis.dta` |
 | `barT_c` | 中心化气候态 | `barT_s − barT_W` | `struct_params.csv` / LP 端 |
-| `barT_center` | LP 温度中心化常数（= barT_W） | 跨国**无加权**均值 ≈ 19.53 | `damage_state_centers.csv` |
+| `barT_center` | LP 温度中心化常数（= barT_W） | 跨国**无加权**均值 ≈ 19.12 | `damage_state_centers.csv` |
 | `lny0_s` | 初始 log 收入 | **绝对** log 人均 GDP | `analysis.dta` |
 | `lny0_c` | 中心化初始收入 | `lny0_s − lny0_W` | `struct_params.csv` / LP 端 |
-| `lny0_center` | LP 收入中心化常数（= lny0_W） | 跨国无加权均值 ≈ 8.33 | `damage_state_centers.csv` |
+| `lny0_center` | LP 收入中心化常数（= lny0_W） | 跨国无加权均值 ≈ 8.50 | `damage_state_centers.csv` |
 | `regtmp` | 区域/国家绝对温度 | MESMER 分解式输出 | `climateregional` |
 | `region_lv`（ν） | 局部天气变率（完整） | 近似零均值平稳噪声，**不减参考年**；仅供 `climateregional` 生成国别温度 | MESMER emulator |
 | `region_lv_local` | ν 中纯特异性的局地分量 | 损害组件局地渠道 ζ_l 的驱动项（P1-19） | MESMER emulator |
@@ -256,7 +255,7 @@ $$z_h = \sum_{s=0}^{h} \zeta_s \, \phi^T_{h-s}$$
 
 $$\hat y_h = z_h + \alpha_c \hat k_h, \qquad \hat k_{h+1} = \rho_c \hat k_h + (1-\rho_c)\hat y_h, \qquad \hat k_0 = 0$$
 
-其中 $\rho_c = \dfrac{1-\delta_c}{1+g_c}$；$\alpha_c$（资本份额 = 1−labsh）、$\delta_c$（折旧率）、$g_c$（人均增长率）逐国取自 PWT 11.0（`struct_params.csv`）。
+其中 $\rho_c$ 由 PWT 11.0 的实测资本存量 `rnna` 逐国算出，模型直接读取 `damage_structural_params.csv` 的 `rho` 列；理论上它对应 $\dfrac{1-\delta_c}{1+g_c}$，但不用该式计算。$\alpha_c$（资本份额 = 1−labsh）、$\delta_c$（折旧率）、$g_c$（人均增长率）逐国取自 PWT 11.0。
 
 于是理论预测 $\theta_h = \text{Solow}\big[(\zeta * \phi^T)_h\big]$，反演即在此约束下由经验 $\hat\theta_{c,h}$ 求 $\zeta$。
 
@@ -458,24 +457,22 @@ $$\vec\theta^{(m)}_h = \vec\theta^{base}_h + L_h Z^{(m)}, \qquad L_h = \text{Cho
 
 注意抽的是 **pooled** 系数——国家异质性由运行时的 $T^{state}, Y^{state}$ 投影内生产生，因此 `damage_theta_base.csv` / `damage_theta_draws.csv` 不含国家维度。共享 Z 时是 1000 × 11 × 6；**生产的 bootstrap 表是 1000 × 11 × 6**，抽样数上限由 replicate 数 $R$ 决定，`n` 超限会报错而非静默截断。
 
-#### 3.5.2 嵌套 Monte Carlo（气候 × 损害）
+#### 3.5.2 联合 Monte Carlo（气候 × 损害）
 
 ```
-for e = 1:M_c                 外层：气候不确定性（FaIR 参数集合的第 e 个成员）
-    覆写 temperature:q / decay_factor、radiative_forcing:co2_f、co2_cycle:r0..rA
-    for m = 1:M_d             内层：损害参数不确定性
-        θ^(m) = θ_base + L_h·Z^(m)
-        SCC[e,m] = compute_scco2(...)
+for k = 1:n
+    FaIR 成员      覆写 temperature:q / decay_factor、radiative_forcing:co2_f、co2_cycle:r0..rA 与气溶胶系数
+    升温模式       覆写 climateregional:region_lt_coef / region_lt_inter（58 个 CMIP6 模式之一）
+    局地天气       换 seed 重新模拟 MESMER 变率
+    损害参数       取一条 bootstrap 抽样
+    SCC[k] = compute_scco2(...)
 ```
 
-**外层的内容已于 2026-08-02 修订**（`open_issues.md` P1-7）：
+`run_scc_mc` 在每次抽样中同时更换这四段，每段有独立的开关和随机数序列（§4.7）。模型只建一次，之后用 `update_param!` 原地换参数：`get_model` 装载参数约 2.84 s，FaIR 链本身约 0.17 s。
 
-- **MESMER emulator 维度已删除**。实测换 seed 对 SCC 的影响仅 **0.19%**（6 个 seed，sd 0.92 \$/tCO₂）——Base/Pulse 共用同一条 ν，局地渠道在边际中相消，seed 只经 30 年滚动 `T_state` 这一条二阶通道进入。外层预算应全部给气候敏感度。
-- **外层就是 FaIR 参数本身**，因此「缓存气候路径以跳过 FaIR」不可行——外层每个成员都必须重跑 FaIR。原文的该项优化只对「同一气候 × 不同 θ」的内层有意义。
-- **成本估计更正**：实测稳态单次 SCC 约 3.3 s，其中 `get_model` 的参数装载占 2.84 s，FaIR 链本身仅 **0.17 s**。瓶颈在参数 I/O 而非气候模块，正确的优化是**建一次模型后原地 `update_param!`**，而非缓存温度路径。
-- **逐成员覆写不需要改生产代码**：`temperature:q`、`temperature:decay_factor`、`radiative_forcing:co2_f`、`co2_cycle:r0/rU/rT/rA_co2` 本就是普通 `update_param!`（`helper_fairv2.jl:325-328, 409, 445-446`），在 `get_model` 之后、`compute_scco2` 之前覆写即可，Base/Pulse 两轨自动共用。
+主损害函数下，局地天气对 SCC 的影响很小（只换 seed 时约 0.19%）：Base/Pulse 共用同一条 ν，它在边际中相消，只经 30 年滚动的 `T_state` 起作用。BHM 是温度的二次式，ν 与脉冲升温的交叉项不会相消。
 
-**气候维度的量级**（ssp245，pulse 2030，积分至 2100，基准 SCC = 484.04）：TCR 扫 AR6 likely range（1.4–2.2）使 SCC 落在 **[357, 637]**；用 Leach et al. (2021) 分发的 28 个 CMIP6 逐模式参数则是 **[417, 1018]**（中位 566.9）。这比损害参数权重口径的 +5.1% 上界大一个数量级。实测 SCC 与 **TCR** 的相关为 +0.975、与 ECS 仅 +0.763——积分到 2100 时脉冲响应是瞬态而非平衡响应；换更远的截断年该结论需重测。
+**气候维度的量级**（早期版本的实测，ssp245，pulse 2030，积分至 2100，当时基准 SCC = 484.04）：TCR 扫 AR6 likely range（1.4–2.2）使 SCC 落在 **[357, 637]**；用 Leach et al. (2021) 分发的 28 个 CMIP6 逐模式参数则是 **[417, 1018]**（中位 566.9）。这比损害参数权重口径的 +5.1% 上界大一个数量级。实测 SCC 与 **TCR** 的相关为 +0.975、与 ECS 仅 +0.763——积分到 2100 时脉冲响应是瞬态而非平衡响应；换更远的截断年该结论需重测。
 
 ### 3.6 SCC 的定义与计算
 
@@ -715,16 +712,20 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 
 ### 4.5 BHM 对比损害模块（`bhm_damage`）
 
-`src/components_damage/bhm_damage.jl` 实现 Burke/Hsiang/Miguel 二次绝对温度增长损害，仅用于论文方案对比。年度损害为 $f(T_{climate}^{abs})-f(T_{baseline}^{abs})$，其中 $f(T)=\beta_1T+\beta_2T^2$；组件累积该增长效应到 `z_tfp`，并固定 `khat=0`、`yhat=z_tfp`，不传播资本响应。参数来自 `data/unshared_parameters/bhm_quadratic_params.csv`，当前不对 BHM 系数做不确定性抽样。
+`src/components_damage/bhm_damage.jl` 实现 Burke/Hsiang/Miguel 二次绝对温度增长损害，仅用于论文方案对比。年度损害为 $f(T_{climate}^{abs})-f(T_{baseline}^{abs})$，其中 $f(T)=\beta_1T+\beta_2T^2$；$T_{climate}^{abs}$ = `regtmp`，$T_{baseline}^{abs}$ = `T_ref` + `region_lv`；组件累积该增长效应到 `z_tfp`，并固定 `khat=0`、`yhat=z_tfp`，不传播资本响应。
+
+**温度零点 `T_ref`**（v2.3 起）：取 `damage_start_year`（默认 2025）的**受迫**国别温度 `regtmp − region_lv`，与 `claim_damage` 取同一年全球温度 `T0_global` 作零点对齐；参考年的年度损害因此恰为零。参数默认 NaN，由运行时解析；计算 SCC 时 Pulse 轨沿用 Base 轨的解析值；传入的模型不被改写，换气候参数后零点自动重新确定。自动解析要求 `damage_start_year` 晚于观测段末年（随包数据为 2024），否则报错，须显式给定 `T_ref`。v2.2 及以前读的是 `climate_tempbase.csv`（1950 年观测），在 2025 起算时会把 1950–2025 已发生的升温当成持续的增长损害。
+
+**系数**来自 `data/unshared_parameters/bhm_quadratic_params.csv`（点估计）与 `bhm_quadratic_draws.csv`（1000 条国家聚类 bootstrap 抽样），由 `get_model(theta_id=k)` 选取——`theta_id` 在 BHM 分支的含义与在 `claim_damage` 分支一致，都是"第几条损害参数抽样"。v2.3 起系数由本项目面板（PWT 11.0 增长、Berkeley 人口加权温度、185 国、1950–2023）重估，设定同 BHM Extended Data Table 1 第 (1) 列：国家与年份固定效应、国别线性与二次时间趋势、降水二次项，按国家聚类。原文系数 (0.0127, −0.000487) 出自另一套数据，与本模型比较时会混入数据差异。
 
 ### 4.6 SCC 计算模块（`helper/helper_scc.jl`）
 
 国家级损害组件共用的 SCC 模块（取代已删除的 MimiFUND 移植文件 `new_marginaldamages.jl`）：
 
 - `add_co2_pulse!(m, year; pulse_size, pulse_length)`：把 `emissionspulse` 加法器插在 `emissions` 与 `co2_cycle` 之间，pulse_size 吨 CO₂ 平摊 pulse_length（默认 10）年，换算为 GtC/yr（/1e9 × 12/44）；仅支持 CO₂ 通道；
-- `get_marginal_model(m; year, pulse_size, pulse_length)`：`create_marginal_model` 复制出 Pulse 轨并注入脉冲；
-- `compute_scco2(m; year, last_year, eta, prtp, pulse_size, pulse_length, return_details)`：先运行 Base；B&K 模型会把 `T0_global` 的 NaN 哨兵解析为 `damage_start_year` 当年 FaIR 温度并覆写两轨（Base/Pulse 共用参考温度，§3.6），BHM 模型不需要该步骤；随后对活动损害组件（`claim_damage` 或 `bhm_damage`）的双轨 `loss` 做差分（×1e6，population 为 PWT 百万人口径），并按 Ramsey 因子（prtp + η·g，g 用含气候损害的 Base 轨 `ypc_new` 增长率，DICE 式内生折现）逐国折现加总；
-- 返回标量 SCC（\$/tCO₂，2021 PPP 美元）；`return_details=true` 时返回 `(scc, scc_regional, marginaldamage, df, mm)`。
+- `get_marginal_model(m; year, pulse_size, pulse_length)`：先运行 Base，`create_marginal_model` 复制出 Pulse 轨，写入 Base 的参考温度（B&K 的 `T0_global`、BHM 的 `T_ref`，§3.6、§4.5），再注入脉冲；`m` 的参数不被改写；
+- `compute_scco2(m; year, last_year, eta, prtp, pulse_size, pulse_length, return_details)`：由 `get_marginal_model` 构建双轨并运行，对活动损害组件（`claim_damage` 或 `bhm_damage`）的双轨 `loss` 做差分（×1e6，population 为 PWT 百万人口径），并按 Ramsey 因子（prtp + η·g，g 用含气候损害的 Base 轨 `ypc_new` 增长率，DICE 式内生折现）逐国折现加总；
+- 返回标量 SCC（\$/tCO₂，2021 PPP 美元）；`return_details=true` 时返回 `(scc, scc_regional, marginaldamage, df, mm)`，其中 `mm.base` 就是传入的 `m`。
 
 ### 4.7 Monte Carlo 机制
 
@@ -737,13 +738,15 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 | ① 全球平均温升响应 | `climate_fair_ensemble.csv` 的成员（热响应 q/d、CO₂ 强迫 f、碳循环 r、气溶胶 ari/aci） | `helper_fairv2.jl::apply_fair_member!` | `sample_fair` |
 | ② 降尺度的**升温模式** | `climate_ltcoef_ensemble.csv` 的 58 个 CMIP6 模式（国家级 β） | `helper_mc.jl::apply_region_lt!` | `sample_esm` |
 | ③ 降尺度的**内部变率** | MESMER 局地变率实现，逐抽样换 seed | `helper_mc.jl::apply_region_lv!` | `sample_mesmer` |
-| ④ **损害参数 θ** | `damage_theta_draws.csv` 的 pooled 系数抽样（生产：1000 条 year-block bootstrap replicate） | `helper_mc.jl::apply_theta!` | `sample_theta` |
+| ④ **损害参数** | 当前损害函数的 bootstrap 抽样表：`:BK_*` 读 `damage_theta_draws.csv`（1000 条 year-block bootstrap replicate），`:BHM_global` 读 `bhm_quadratic_draws.csv`（1000 条国家聚类 bootstrap） | `helper_mc.jl::apply_damage_draw!` | `sample_theta` |
 
 > **④ 于 2026-08-06 加入（§6.3 H2 / R24）**。此前 θ 只能靠外部循环 `get_model(theta_id=i)` 重建模型来换，于是气候层与损害层永远各跑各的，拿不到联合区间。改为原地 `update_param!` 后，逐抽样换 θ 的代价可以忽略（`get_model` 要 2.84 s，`run` 只要 0.17 s）。
 >
 > **四个维度各用独立 RNG，这是设计要求而非风格**：只有这样，关掉任一维时其余维的抽样序列才原样不动。由此三个口径共用同一串随机数（**共同随机数，common random numbers**），`joint − climate` 干净地只反映 θ 层、`joint − damage` 只反映气候层，抽样噪声大部分相消。独立跑三次就没有这个性质。
 >
-> **`mode` 标签由开关导出**（`_mc_mode_label`），不是独立参数——设成参数就会出现"标签写着 joint、开关只开了气候"这种不报错的自相矛盾状态。默认输出路径随之为 `results/scc_mc_<mode>.csv`，三个口径互不覆盖。
+> **`mode` 标签由开关导出**（`_mc_mode_label`），不是独立参数——设成参数就会出现"标签写着 joint、开关只开了气候"这种不报错的自相矛盾状态。默认输出路径随之为 `results/scc_mc_<损害函数前缀><mode>.csv`（`_mc_file_tag`：`:BK_region` 无前缀、`:BK_global` 为 `bkglobal_`、`:BHM_global` 为 `bhm_`，模型选项、情景和年份取非默认值时各加一段），这些设定不同的运行互不覆盖。只换 seed 或只抽其中一两个气候维度时文件名不变，须自行给 `output_path`。
+>
+> **④ 于 v2.3 推广到 BHM**：`run_scc_mc` 新增 `damage_function` / `income_state` / `capital_response` 三个直通 `get_model` 的开关，BHM 的 SCC 区间从此也是"气候 × 损害"的联合区间。新增 `regional_path` 输出逐国 SCC；全局结果表记录所用的情景、年份和模型选项（逐国表只有 `draw, mode, ISO, scc`），并新增 `clipped_frac`：Base 轨从 `pulse_year` 到 `last_year`，人均收入触及上下限的国家-年占比。
 >
 > 三个口径 + 点估计构成 2×2 因子实验，用 `julia 03Claim/scripts/run_uncertainty_matrix.jl [n] [scenario]` 一次跑齐。
 >
@@ -789,7 +792,7 @@ $$w_i \;\propto\; \frac{1}{1 + \sum_{j \neq i} \exp\!\left[-\left(S_{ij}/\sigma_
 
 集合为 `unshared_parameters/climate_fair_ensemble.csv`（2000 成员），由 `03Claim/scripts/build_fair_constrained_ensemble.py` 生成：CMIP6 逐模式参数 → Liu–West 平滑自助先验 → 全记录四段升温增量 + 地球能量收支约束 → 加权重采样。方法与全部诊断见同目录的 `climate_fair_ensemble_method.md`。
 
-> **使用规定（`open_issues.md` P1-7）**：气溶胶与外部强迫的不确定性未抽样，气溶胶/敏感度简并被人为切断，后验 ECS 因而被系统性压低、TCR 的 90% 区间仅为 AR6 *likely* 区间的 0.66 倍。**传播到 SCC 时必须把本集合的区间作为气候不确定性的下界报告**，并以 28 个 CMIP6 模式的散布作为上界参照，不得单独引用。
+> **使用规定（`open_issues.md` P1-7）**：气溶胶的直接与间接效应系数随成员抽样（`ari_*`、`aci_scale`），其他外部强迫没有抽样。后验偏窄：TCR 的 5–95% 区间为 1.50–2.14 °C，宽度只有 AR6 *likely* 区间（1.4–2.2 °C）的 0.80 倍。**传播到 SCC 时必须把本集合的区间作为气候不确定性的下界报告**，并以 28 个 CMIP6 模式的散布作为上界参照，不得单独引用。
 
 ---
 
@@ -819,7 +822,7 @@ $$w_i \;\propto\; \frac{1}{1 + \sum_{j \neq i} \exp\!\left[-\left(S_{ij}/\sigma_
 | `helper/helper_damage.jl` | 损害模块专用：闭式 OLS、basis/theta/state_centers 加载器、`theta_parameters`（把 pooled draw 复制到各国）、`update_claim_damage_params!` |
 | `helper/helper_scc.jl` | SCC/边际损害计算（§4.6） |
 | `helper/helper_fairv2.jl` | FaIR v2.0 参数批量加载 `update_MimiFAIR2_params!`（构造时从默认 CSV 装载全部参数并完成组件连线）；以及 `apply_fair_member!`——把 `climate_fair_ensemble.csv` 的**单个成员**写进已建好的模型。两者职责不同：前者装默认值，后者设成员值，且后者被构建脚本与外层 MC 共用（§4.7） |
-| `helper/helper_mc.jl` | 外层不确定性 MC：`run_scc_mc`（FaIR 成员 × ESM 升温模式 × MESMER seed × 损害 θ 四维联合抽样，逐次落盘；`run_climate_mc` 为强制 `sample_theta=false` 的历史别名）、`apply_region_lt!` 与 `load_lt_ensemble`（覆写国家级 β，58 模式集合）、`apply_region_lv!`（内存内覆写变率，含 Base/Pulse 共用 ν 的不变量）、`apply_theta!`（内存内覆写 pooled θ）、`_mc_mode_label`（由开关导出口径标签）、`draw_region_lv`（§4.7） |
+| `helper/helper_mc.jl` | 外层不确定性 MC：`run_scc_mc`（FaIR 成员 × ESM 升温模式 × MESMER seed × 损害 θ 四维联合抽样，逐次落盘；`run_climate_mc` 为强制 `sample_theta=false` 的历史别名）、`apply_region_lt!` 与 `load_lt_ensemble`（覆写国家级 β，58 模式集合）、`apply_region_lv!`（内存内覆写变率，含 Base/Pulse 共用 ν 的不变量）、`apply_damage_draw!`（内存内覆写当前损害函数的参数抽样：`claim_damage` 走 pooled θ，`bhm_damage` 走 (β₁, β₂)；`apply_theta!` 保留为别名）、`load_damage_draws` / `n_damage_draws`（按损害函数选抽样表）、`_mc_mode_label`（由开关导出口径标签）、`_mc_file_tag`（由损害函数导出默认文件名前缀）、`draw_region_lv`（§4.7） |
 | `helper/helper_mesmer.jl` | MESMER 网格参数加载、局地变率模拟（复刻上游 `OLS_AR1_sci`）、人口加权聚合到 185 国、`regenerate_national_mesmer_inputs`，以及出图用的 `grid_warming`（§4.2.1）。旧的 `load_region_lt`/`load_region_lv` 保留在文件末尾"存档"一节，不参与运行 |
 | `components_socio/*.jl` | socioeconomic 组件（§4.3） |
 | `components_climate/*.jl` | FaIR 组件 + ClimateRegional/MESMER 组件（§4.1–4.2） |
@@ -936,12 +939,15 @@ $$w_i \;\propto\; \frac{1}{1 + \sum_{j \neq i} \exp\!\left[-\left(S_{ij}/\sigma_
 python 02regression/01scripts/01_merge_raw.py
 Start-Process -FilePath "D:\24stata\Stata 18.0\StataMP-64.exe" `
     -ArgumentList '/e','do','02regression/01scripts/02_lp_regression.do' -Wait -NoNewWindow
+Start-Process -FilePath "D:\24stata\Stata 18.0\StataMP-64.exe" `
+    -ArgumentList '/e','do','02regression/01scripts/02d_bootstrap_lp.do' -Wait -NoNewWindow
+python 02regression/01scripts/02e_lp_imputed_bootstrap.py   # 标准误：块长 15，1000 次重抽样
 python 02regression/01scripts/03_invert_damage.py
 python 02regression/01scripts/04_plot_slowB.py
 python 02regression/01scripts/05_plot_boundary.py   # B 撞界诊断，见 open_issues.md P1-12
 ```
 
-产出：`lp_main.csv`、`lp_imputed.csv`、`temp_irf.csv`、`damage_params.csv`、`struct_params.csv`，以及 `02regression/04figure/` 下的诊断图。
+产出：`lp_main.csv`、`lp_bootstrap.csv`、`lp_imputed_boot.csv`、`temp_irf.csv`、`damage_params.csv`、`struct_params.csv`，以及 `02regression/04figure/` 下的诊断图。
 
 ### 阶段 1：预处理（Python，一次性）
 
@@ -960,12 +966,10 @@ python 03Claim/scripts/precompute_basis.py `
     --damage_params 02regression/03table/damage_params.csv `
     --struct_params 02regression/02data/struct_params.csv `
     --temp_irf 02regression/03table/temp_irf.csv `
-    --lp_imputed 02regression/03table/lp_imputed.csv --output 03Claim/data/unshared_parameters
-python 03Claim/scripts/precompute_cholesky.py `
-    --lp_main 02regression/03table/lp_main.csv --output 03Claim/data/unshared_parameters
-python 03Claim/scripts/precompute_mvn_draws.py `
-    --lp_main 02regression/03table/lp_main.csv `
-    --n_draws 1000 --seed 42 --output 03Claim/data/unshared_parameters
+    --lp_imputed 02regression/03table/lp_imputed_boot.csv --output 03Claim/data/unshared_parameters
+python 03Claim/scripts/build_theta_draws_bootstrap.py `
+    --lp_main 02regression/03table/lp_main.csv --blocklen 15 `
+    --output 03Claim/data/unshared_parameters --filename damage_theta_draws.csv
 ```
 
 ### 阶段 1b：MESMER 国家级气候参数（§4.2.1）
@@ -1023,20 +1027,19 @@ res.scc_regional   # 分国 SCC
 
 交互式演示（SCC + 温升/人均 GDP 折线 + 分国 SCC 地图 → `03Claim/results/`）：打开 `03Claim/src/MimiCLAIM.ipynb`（Julia **1.12** / Cursor 扩展；notebook 内含 `get_model` 入口代码），按 cell 依次运行。写出 CSV 用 `CSV.write` + `DataFrame`，图在 notebook 内联显示并 `savefig` 到 `results/`。默认 `pulse_year=2025`、`last_year=2150`、`plot_from=1950`。
 
-内部机制：先运行 Base；B&K 模型将 `T0_global` 解析为 Base/Pulse 共用参考温度，BHM 模型无需该参数。随后由 `get_marginal_model` 复制模型、注入 `emissionspulse`（脉冲经 FaIR 变成温度增量 → 经 MESMER 与活动损害组件变成损害增量）→ 双轨 `loss` 差分 → Ramsey 折现加总（§3.6）。要求 `climate=:fair` 构建的模型。正式默认：脉冲年 2025、`bau_ref_year=2025`、积分至 2150。
+内部机制：由 `get_marginal_model` 运行 Base、复制模型、写入两轨共用的参考温度（§4.5）、注入 `emissionspulse`（脉冲经 FaIR 变成温度增量 → 经 MESMER 与活动损害组件变成损害增量）→ 双轨 `loss` 差分 → Ramsey 折现加总（§3.6）。要求 `climate=:fair` 构建的模型。正式默认：脉冲年 2025、`bau_ref_year=2025`、积分至 2150。
 
-### 阶段 4：嵌套 Monte Carlo（不确定性区间）
+### 阶段 4：Monte Carlo（不确定性区间）
 
 ```julia
-scc = Vector{Float64}(undef, M_d)
-for md in 1:M_d                                   # 损害参数不确定性（θ 预抽样）
-    m = get_model(:national; climate=:fair, scenario="ssp245", theta_id=md)
-    scc[md] = compute_scco2(m; year=2030)
-end
-quantile(scc, [0.05, 0.5, 0.95])
+draws = run_scc_mc(; n=1000, scenario="ssp245", pulse_year=2030, last_year=2100,
+                   sample_theta=true)            # 气候 × 损害的联合抽样
+quantile(draws.scc, [0.05, 0.5, 0.95])
 ```
 
-外层气候不确定性尚未实现，且其形态已修订——外层是 FaIR **参数集合**而非缓存的温度路径（§3.5.2、`open_issues.md` P1-7）。逐成员写法：
+`sample_fair`、`sample_esm`、`sample_mesmer`、`sample_theta` 各控制一段；关掉前三个就只剩损害参数。`sample_mesmer=true` 需要可选文件 `climate_grid_innov_chol.csv`（README 第 3 节），没有时设为 `false`。
+
+也可以自己换参数，在同一个模型上反复计算：
 
 ```julia
 m = get_model(:national; climate=:fair, scenario="ssp245", end_year=2150)
@@ -1046,8 +1049,6 @@ update_param!(m, :radiative_forcing, :co2_f, [f1, f2, f3])
 update_param!(m, :co2_cycle, :r0_co2, r0)   # rU/rT/rA 同理
 scc = compute_scco2(m; year=2030, last_year=2100)
 ```
-
-生产代码无需改动；覆写须在 `compute_scco2` 之前完成，Base/Pulse 两轨才会共用。
 
 报告 SCC 的 5% / 50% / 95% 分位，并按 `coupling_plan.md` §9 做收敛与对标检验（B&K 原文、EPA 数量级）。
 
@@ -1102,7 +1103,7 @@ scc = compute_scco2(m; year=2030, last_year=2100)
 - 注意：折现只影响 SCC，不影响 BAU 损失路径；当前未实现逐国 `eta`/`prtp` 或 equity weighting。
 
 **增加新的不确定性维度**
-- B&K 管线：损害参数不确定性走 `damage_theta_base.csv` / `damage_theta_draws.csv`（改 `precompute_mvn_draws.py`）；气候不确定性走 FaIR 参数集合逐成员覆写（§3.5.2；plan §5 的路径缓存方案已作废，见 `open_issues.md` P1-7）。
+- B&K 管线：损害参数不确定性走 `damage_theta_base.csv` / `damage_theta_draws.csv`（由 `build_theta_draws_bootstrap.py` 生成）；气候不确定性走 FaIR 参数集合逐成员覆写（§3.5.2）。
 
 ---
 
@@ -1122,7 +1123,7 @@ scc = compute_scco2(m; year=2030, last_year=2100)
 | FaIR 接入损害模型 | ✅ 完成（`climate=:fair` 默认模式，1950 spin-up，端到端可跑） |
 | SCC 模块 | ✅ 完成（`helper_scc.jl::compute_scco2`，支持活动的 B&K/BHM 损害组件并按 `ypc_new` 增长率折现；数值基准以当前 SCC 测试输出为准） |
 | SSP 社会经济情景 | ✅ 完成（IIASA SSP v3.2，经统一 `scenario` 参数接入，§5.3.1；2024 过渡年已换为实测增长率） |
-| 嵌套 MC | ⚠️ θ 维度可用（外部循环 theta_id）；外层气候维度未做，已改为 FaIR 参数集合方案（P1-7，B2 构建中） |
+| 嵌套 MC | ✅ 完成（`run_scc_mc`：FaIR 参数、升温模式、局地天气、损害参数联合抽样，§4.7） |
 | 验证测试（plan §9 的 20 项） | ❌ 仅 smoke test，数值交叉验证项全缺 |
 
 **未解决问题**：完整清单与证据见 `open_issues.md`，当前**无 P0 级问题**。

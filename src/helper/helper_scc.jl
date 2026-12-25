@@ -4,9 +4,9 @@
 # 设计要点：
 #   1. 仅支持 CO₂ 脉冲，注入 FaIR 的 co2_cycle（模型须以 climate=:fair 构建）；
 #   2. 年份索引全部基于模型自身的 time labels，不再硬编码 1990/1950 基年；
-#   3. Base/Pulse 共用参考温度：先跑一次 Base，把 T0_global 的 NaN 哨兵
-#      解析为 damage_start_year 当年的 FaIR 温度并显式覆写（coupling_plan §1.6），
-#      避免脉冲污染 Pulse 轨的参考温度；
+#   3. Base/Pulse 共用参考温度：先跑一次 Base，把它在 damage_start_year 当年的温度
+#      显式写进 Pulse 轨的 T0_global（B&K）或 T_ref（BHM），脉冲因此不会挪动零点
+#      （get_marginal_model）。传入的模型不被改写，换气候参数后可以直接再算；
 #   4. Ramsey 折现率 = prtp + eta·g，g 用含气候损害的 Base 轨
 #      claim_damage:ypc_new 增长率逐国逐年递推（DICE 式内生折现——损害压低
 #      未来增长 → 折现率内生下降 → SCC 上升）。
@@ -46,6 +46,7 @@ end
 function add_co2_pulse!(m::Model, year::Int; pulse_size::Float64=1e7, pulse_length::Int=10)
     years = Mimi.time_labels(m)
     yi = _time_index(m, year)
+    pulse_length >= 1 || error("pulse_length 须至少为 1，收到 $(pulse_length)")
     yi + pulse_length - 1 <= length(years) ||
         error("脉冲窗口 $(year)-$(year + pulse_length - 1) 超出模型时间轴末年 $(last(years))；请缩短 pulse_length 或延长 end_year")
 
@@ -61,16 +62,30 @@ end
 # 【get_marginal_model】构建 Base/Pulse 双轨边际模型对：以 m 为 Base，
 # 复制出 Pulse 轨并注入 CO₂ 脉冲。两轨差分（除以 pulse_size）即得
 # 单位排放的边际效应。
+#
+# 两轨必须共用同一个参考温度。m 的参考温度为自动（NaN）时，把 Base 轨解析到的值
+# 显式写进 Pulse 轨；Base 轨保持自动，它没有脉冲，运行时得到的是同一个值。
 function get_marginal_model(m::Model; year::Int, pulse_size::Float64=1e7, pulse_length::Int=10)
+    run(m)
     mm = create_marginal_model(m, pulse_size)
+    if active_damage_component(m) === :claim_damage
+        if isnan(m[:claim_damage, :T0_global])
+            dsy = Int(m[:claim_damage, :damage_start_year])
+            update_param!(mm.modified, :claim_damage, :T0_global,
+                          Float64(m[:temperature, :T][_time_index(m, dsy)]))
+        end
+    elseif any(isnan, m[:bhm_damage, :T_ref])
+        update_param!(mm.modified, :bhm_damage, :T_ref,
+                      collect(Float64, m[:bhm_damage, :T_ref_used]))
+    end
     add_co2_pulse!(mm.modified, year; pulse_size=pulse_size, pulse_length=pulse_length)
     return mm
 end
 
 # 【compute_scco2】计算指定排放年份的 CO₂ 社会成本（$/吨 CO₂，价格基准
-# 与 ypc 数据一致，即 PWT 2017 不变价美元）。
-# 流程：(1) 跑 Base 解析共用参考温度 T0；(2) 构建 Base/Pulse 边际模型对并
-# 运行至 last_year；(3) 差分得边际损害（claim_damage:loss，$/吨），按
+# 与 ypc 数据一致，即 2021 PPP 不变价美元）。
+# 流程：(1) 构建 Base/Pulse 边际模型对，两轨共用 Base 的参考温度；(2) 运行至
+# last_year；(3) 差分得边际损害（claim_damage:loss，$/吨），按
 # Ramsey 折现（prtp + eta·g）逐国折现后加总。
 # 关键字参数：
 #   year         —— 排放脉冲年份（必填）
@@ -79,7 +94,8 @@ end
 #   eta, prtp    —— Ramsey 折现参数（默认 1.45 / 0.015，FUND 口径）
 #   pulse_size   —— 脉冲总量（吨 CO₂，默认 1e7）
 #   pulse_length —— 脉冲平摊年数（默认 10，FUND 惯例）
-#   return_details —— true 时返回 (scc, scc_regional, marginaldamage, df, mm)
+#   return_details —— true 时返回 (scc, scc_regional, marginaldamage, df, mm)。
+#                    mm.base 就是传入的 m（Mimi 的约定），之后改动 m 会同时改动它
 function compute_scco2(m::Model; year::Int, last_year::Union{Int,Nothing}=nothing,
                        eta::Float64=1.45, prtp::Float64=0.015,
                        pulse_size::Float64=1e7, pulse_length::Int=10,
@@ -93,19 +109,8 @@ function compute_scco2(m::Model; year::Int, last_year::Union{Int,Nothing}=nothin
     yi = _time_index(m, year)
     yi <= li || error("排放年份 year=$year 须不晚于 last_year=$last_year")
 
-    # (1) Base 先行运行，解析 Base/Pulse 共用的 B&K 参考温度 T0
-    run(m)
+    # (1) 构建边际模型对，(2) 运行（Base 与 Pulse 共用参考温度，见 get_marginal_model）
     damage_component = active_damage_component(m)
-    if damage_component == :claim_damage
-        T0 = m[:claim_damage, :T0_global]
-        if isnan(T0)
-            dsy = Int(m[:claim_damage, :damage_start_year])
-            T0 = m[:temperature, :T][_time_index(m, dsy)]
-            update_param!(m, :claim_damage, :T0_global, T0)
-        end
-    end
-
-    # (2) 构建并运行边际模型对（Base 以显式参考温度重跑，Pulse 含排放脉冲）
     mm = get_marginal_model(m; year=year, pulse_size=pulse_size, pulse_length=pulse_length)
     run(mm; ntimesteps=li)
 

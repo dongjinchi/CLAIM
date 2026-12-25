@@ -221,6 +221,15 @@ end
 # 四、全局层 unshared 参数加载（socio / climateregional 分节）
 # ----------------------------------------------------------------------------
 
+# 【observed_climate_end_year】国别温度中观测段的末年。观测文件缺失或模型起点晚于
+# 观测末年时没有观测段（只有 allow_legacy_climate_anchor=true 能走到这一步），返回
+# start_year - 1。climateregional 与 bhm_damage 必须用同一个值。
+function observed_climate_end_year(unshared_dir::AbstractString, start_year::Int)
+    has_observed = isfile(joinpath(unshared_dir, "climate_regtmp_observed.csv")) &&
+                   start_year <= CLIMATE_OBSERVED_END_YEAR
+    return has_observed ? CLIMATE_OBSERVED_END_YEAR : start_year - 1
+end
+
 # 【update_global_params!】加载 socioeconomic 与 climateregional 两个基线
 # 组件的参数。climate=:csv 时 inputtemp 由 shared_parameters/climate_T_global.csv
 # 外生给定；climate=:fair 时 inputtemp 已在 get_model 中连接到 temperature:T，
@@ -232,8 +241,17 @@ function update_global_params!(m; data_dir::AbstractString, years, regions, clim
     unshared_dir = joinpath(data_dir, "unshared_parameters")
 
     # ---- socioeconomic：初始人均收入 + 外生增长率路径（可选 SSP 情景）----
-    update_param!(m, :socioeconomic, :ypc0, _load_region_vector(joinpath(unshared_dir, "socioeconomic_ypc0.csv"), regions))
     growthfile = _socio_scenario_file("socioeconomic_ypcgrowth", ssp)
+    ypc0 = _load_region_vector(joinpath(unshared_dir, "socioeconomic_ypc0.csv"), regions)
+    if start_year > CLIMATE_BASE_YEAR
+        # ypc0 是 1950 年的水平；模型从更晚的年份起步时，先按增长率递推到起始年。
+        growth = _load_time_region_matrix(joinpath(unshared_dir, growthfile),
+                                          collect(CLIMATE_BASE_YEAR:last(years)), regions)
+        for t in 2:(start_year - CLIMATE_BASE_YEAR + 1)
+            ypc0 = ypc0 .* (1 .+ growth[t, :])
+        end
+    end
+    update_param!(m, :socioeconomic, :ypc0, ypc0)
     update_param!(m, :socioeconomic, :ypcgrowth, _load_time_region_matrix(joinpath(unshared_dir, growthfile), years, regions))
 
     # ---- climateregional：MESMER 降尺度系数与区域天气变率 ----
@@ -291,7 +309,6 @@ function update_global_params!(m; data_dir::AbstractString, years, regions, clim
             observed_path, years, regions;
             required_through=min(CLIMATE_OBSERVED_END_YEAR, maximum(years)))
         update_param!(m, :climateregional, :regtmp_observed, observed)
-        update_param!(m, :climateregional, :observed_end_year, CLIMATE_OBSERVED_END_YEAR)
     elseif allow_legacy_climate_anchor
         reason = has_file ?
             "start_year=$start_year is past the observed splice year $CLIMATE_OBSERVED_END_YEAR" :
@@ -299,7 +316,6 @@ function update_global_params!(m; data_dir::AbstractString, years, regions, clim
         @warn "using the legacy MESMER reconstruction for the historical segment " *
               "($reason); this is not the production caliber (open_issues.md P1-15/P1-16/R19)"
         update_param!(m, :climateregional, :regtmp_observed, zeros(length(years), length(regions)))
-        update_param!(m, :climateregional, :observed_end_year, start_year - 1)
     elseif !has_file
         error("climate_regtmp_observed.csv not found in $unshared_dir. The historical " *
               "segment must come from observations, not from a MESMER reconstruction " *
@@ -313,6 +329,7 @@ function update_global_params!(m; data_dir::AbstractString, years, regions, clim
               "(open_issues.md R19). Use start_year <= $CLIMATE_OBSERVED_END_YEAR, or pass " *
               "allow_legacy_climate_anchor=true if the legacy anchor is genuinely intended.")
     end
+    update_param!(m, :climateregional, :observed_end_year, observed_climate_end_year(unshared_dir, start_year))
     update_param!(m, :climateregional, :model_start_year, start_year)
     update_param!(m, :climateregional, :anchor_window, CLIMATE_ANCHOR_WINDOW)
 

@@ -24,7 +24,7 @@ run(m)
 scc = compute_scco2(m; year=2030, last_year=2100)
 ```
 
-当前版本 **v2.2** 的自检值：
+当前版本 **v2.3** 的自检值：
 
 ```
 compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=2100);
@@ -73,8 +73,8 @@ CLAIM/
 
 | 档 | 体积 | 能做什么 |
 |---|---|---|
-| **基础包** | **约 79 MB** | 建模、跑任意情景、点估计、**SCC**、逐国损失、notebook 的全部图表 |
-| **+ 可选组件** | +115 MB | 额外可跑**外层不确定性 MC**（气候 / 损害 / 联合三个口径） |
+| **基础包** | **约 79 MB** | 建模、跑任意情景、**SCC**、逐国损失、notebook（第 11b 节除外）、不重抽局地天气的 Monte Carlo（`sample_mesmer=false`） |
+| **+ 可选组件** | +115 MB | Monte Carlo 可以同时重抽局地天气（`run_scc_mc` 的默认设定） |
 
 可选组件就是这一个文件：
 
@@ -96,7 +96,7 @@ data/unshared_parameters/climate_grid_innov_chol.csv
 所以 `get_model` / `run` / `compute_scco2` 完全不碰这个文件。
 
 **这一点是实测的，不是推断**：把该文件删掉后重跑，SCC
-与完整包逐位一致；而外层 MC 的入口会明确报
+与完整包逐位一致；而 `sample_mesmer=true` 的 Monte Carlo 会明确报
 `missing MESMER grid parameter file: ...climate_grid_innov_chol.csv`。
 
 ### 缺了它会怎样
@@ -104,9 +104,8 @@ data/unshared_parameters/climate_grid_innov_chol.csv
 不会静默降级——`run_scc_mc(...; sample_mesmer=true)` 直接报错并指名缺哪个文件。
 **不存在「以为跑了 MC、其实没抽样」的可能。**
 
-> ⚠️ **但请记住第 4 节的第 ② ③ 条**：本模型的点估计**不得单独引用**。
-> 只用基础包意味着你拿不到不确定性区间，那么引用时必须显式说明
-> 「未做不确定性传播」，而不是把点估计当作结果本身。
+没有这个文件时，用 `run_scc_mc(; sample_theta=true, sample_mesmer=false)` 即可得到不确定性区间：
+损害参数、FaIR 参数和升温模式照常抽样，只有局地天气固定为随包的那一条。
 
 ---
 

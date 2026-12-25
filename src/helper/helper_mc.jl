@@ -53,7 +53,7 @@ function apply_region_lv!(m::Model, c::NamedTuple)
         update_param!(m, dmg, :region_lv_local, c.loc)
         update_param!(m, dmg, :global_lv, c.gv)
     else
-        # bhm_damage 用的是绝对温度基线 tempbase + region_lv，不做冲击分解，
+        # bhm_damage 用的是绝对温度基线 T_ref + region_lv，不做冲击分解，
         # 因此仍消费完整 ν。
         update_param!(m, dmg, :region_lv, c.total)
     end
@@ -142,24 +142,82 @@ function draw_region_lv(grid, model_years, seed::Integer;
     return (total=c.total[1:n, :], loc=c.loc[1:n, :], gv=c.gv[1:n])
 end
 
-# 【apply_theta!】把第 theta_id 次 pooled θ 抽样写进已建好的模型（内存内覆写）。
+# 【apply_damage_draw!】把第 draw_id 条**损害参数抽样**写进已建好的模型（内存内覆写）。
 #
 # 与 get_model(theta_id=i) 的分工，同 apply_region_lv! 那一组：构造时走
-# update_claim_damage_params!，运行时走本函数。**这正是联合抽样能做的原因**——
-# get_model 要 2.84 s 而 run 只要 0.17 s，逐抽样重建模型会把 20 分钟变成 3 小时。
+# update_claim_damage_params! / update_bhm_damage_params!，运行时走本函数。
+# **这正是联合抽样能做的原因**——get_model 要 2.84 s 而 run 只要 0.17 s，
+# 逐抽样重建模型会把 20 分钟变成 3 小时。
 #
-# θ 只有 6 个 pooled 系数（各展开成 n_regions × 11 的矩阵），国家异质性由运行时
-# 的 T_state/Y_state 投影内生产生，故此处不需要按国分发。
+# 两个损害组件的参数化不同，但抽样这一层是同构的，故走同一个函数：
+#   :claim_damage —— 6 个 pooled θ 系数（各展开成 n_regions × 11 的矩阵）。
+#   :bhm_damage   —— BHM 二次式的 (beta1, beta2) 两个标量。
+# 两者的国家异质性都在运行时内生产生（前者靠 T_state/Y_state 投影，后者靠各国
+# 自己的绝对温度与基线温度），所以都不需要按国分发。
 #
-# 只对 :claim_damage 有意义：bhm_damage 用的是 BHM 二次型，没有 θ 这一层。抽了
-# 也不会报错、只是完全无效，故显式拒绝而不是静默跳过。
-function apply_theta!(m::Model, theta_payload, theta_id::Int, regions)
+# 2026-09-02 前本函数名为 apply_theta! 且**显式拒绝** :bhm_damage。当时 BHM 侧
+# 根本没有抽样表，拒绝是对的。现在有了（02i_bhm_bootstrap.do 的国家聚类
+# bootstrap，1000 次），继续拒绝会让 BHM 的 SCC 区间只剩气候维，被读成
+# "BHM 损害函数没有参数不确定性"——那是实现缺口，不是事实。
+function apply_damage_draw!(m::Model, payload, draw_id::Int, regions)
     dmg = active_damage_component(m)
-    dmg === :claim_damage ||
-        error("apply_theta! 只适用于 :claim_damage，当前活跃损害组件是 $(dmg)")
-    for (name, value) in theta_parameters(theta_payload, theta_id, regions)
-        update_param!(m, :claim_damage, name, value)
+    params = if dmg === :claim_damage
+        theta_parameters(payload, draw_id, regions)
+    elseif dmg === :bhm_damage
+        bhm_parameters(payload, draw_id)
+    else
+        error("apply_damage_draw! 不认识损害组件 $(dmg)")
     end
+    for (name, value) in params
+        update_param!(m, dmg, name, value)
+    end
+    return nothing
+end
+
+# 历史入口名，保留以免旧脚本与文档片段失效。语义等价，不再限定损害组件。
+apply_theta!(m::Model, payload, draw_id::Int, regions) =
+    apply_damage_draw!(m, payload, draw_id, regions)
+
+# 【load_damage_draws / n_damage_draws】按当前损害函数选抽样表。
+#
+# 两张表的键名不同（"theta_draws" / "bhm_draws"），这是故意的：一个空表在两边
+# 的含义相同，但**误把 BHM 的表当 θ 用**会在 theta_parameters 里越界报错，而不是
+# 静默展开成 6 个矩阵。键名撞车才是危险的。
+function load_damage_draws(unshared_dir::AbstractString, damage_function::Symbol)
+    return active_damage_component(damage_function) === :bhm_damage ?
+           load_bhm_draws(unshared_dir) : load_theta_draws(unshared_dir)
+end
+
+n_damage_draws(payload) =
+    haskey(payload, "bhm_draws") ? length(payload["bhm_draws"]) : length(payload["theta_draws"])
+
+# 【_mc_file_tag】默认输出路径里的损害函数前缀。
+#
+# 没有它，BK 与 BHM 两轮 2×2 会写进同一组 scc_mc_{climate,damage,joint}.csv 并
+# **静默互相覆盖**——与三个口径共用一个路径是同一类错误（见 run_scc_mc 里的注释）。
+# :BK_region 留空是为了不改动既有生产产物的文件名。其余选项同理：取 run_scc_mc 的
+# 默认值时不加后缀，取其他值时各加一段。
+function _mc_file_tag(; scenario::AbstractString, damage_function::Symbol, income_state::Symbol,
+                      capital_response::Bool, pulse_year::Int, last_year::Int, bau_ref_year::Int)
+    tag = damage_function === :BK_region ? "" :
+          damage_function === :BK_global ? "bkglobal_" :
+          damage_function === :BHM_global ? "bhm_" :
+          error("未知的 damage_function=$(damage_function)")
+    damage_function === :BK_region && income_state === :none && (tag *= "noincome_")
+    damage_function !== :BHM_global && !capital_response && (tag *= "nocapital_")
+    scenario == "ssp245" || (tag *= "$(scenario)_")
+    pulse_year == 2030 || (tag *= "pulse$(pulse_year)_")
+    last_year == 2100 || (tag *= "to$(last_year)_")
+    bau_ref_year == 2025 || (tag *= "from$(bau_ref_year)_")
+    return tag
+end
+
+# 【_check_output_paths】各输出文件不得是同一个：逐次追加会把几张列不同的表混写在一起。
+function _check_output_paths(paths::AbstractString...)
+    # Windows 不区分大小写，并忽略文件名末尾的点和空格
+    key(p) = Sys.iswindows() ? rstrip(lowercase(abspath(p)), ['.', ' ']) : abspath(p)
+    used = [key(p) for p in paths if !isempty(p)]
+    allunique(used) || error("输出路径重复：$(join(filter(!isempty, collect(paths)), "、"))")
     return nothing
 end
 
@@ -182,6 +240,12 @@ end
 # 2026-08-06 由 run_climate_mc 推广而来：θ 从"外部循环重建模型"改为第四个开关
 # sample_theta，与既有三个开关同构（open_issues.md §6.3 H2 / R24）。
 #
+# 2026-09-02 再推广一层：sample_theta 现在抽的是**当前损害函数的参数**，
+# :BK_region/:BK_global 抽 θ，:BHM_global 抽 BHM 二次式的 (β1, β2)。于是同一个
+# 2×2 因子实验可以对两个损害函数各跑一遍，BHM 侧的区间也含气候×损害的耦合，
+# 而不是只有气候维。damage_function/income_state/capital_response 三个开关直通
+# get_model，不在这里重新校验——校验只应有一处（validate_damage_controls）。
+#
 # **四个维度各用独立 RNG，这不是风格问题而是设计要求**：只有这样，关掉任一维时
 # 其余维的抽样序列才原样不动，三个口径（气候边际 / 损害边际 / 联合）才共用同一
 # 串随机数。这就是共同随机数（common random numbers）——joint 与 climate 之差
@@ -194,13 +258,18 @@ end
 # run 仅 0.17 s，反复重建会把耗时放大一个量级。
 function run_scc_mc(; n::Int=200,
                         scenario::String="ssp245",
+                        damage_function::Symbol=:BK_region,
+                        income_state::Symbol=:dynamic,
+                        capital_response::Bool=true,
                         pulse_year::Int=2030,
                         last_year::Int=2100,
                         end_year::Int=2150,
+                        bau_ref_year::Int=2025,
                         theta_id::Int=0,
                         data_dir::AbstractString=joinpath(@__DIR__, "..", "..", "data"),
                         ensemble_path::AbstractString="",
                         output_path::AbstractString="",
+                        regional_path::AbstractString="",
                         sample_fair::Bool=true,
                         sample_esm::Bool=true,
                         sample_mesmer::Bool=true,
@@ -217,14 +286,22 @@ function run_scc_mc(; n::Int=200,
                joinpath(data_dir, "unshared_parameters", "climate_fair_ensemble.csv") :
                ensemble_path
     mode = _mc_mode_label(sample_fair, sample_esm, sample_mesmer, sample_theta)
-    # 默认输出路径按口径分开。三个口径写同一个文件会互相覆盖，而且覆盖不报错——
-    # 默认值本身就应当挡住这件事，不能指望调用方每次记得传 output_path。
+    # 默认输出路径按口径**和损害函数**分开。三个口径写同一个文件会互相覆盖，
+    # 两个损害函数写同一组文件也会——而且两种覆盖都不报错。默认值本身就应当
+    # 挡住这件事，不能指望调用方每次记得传 output_path。
+    tag = _mc_file_tag(; scenario, damage_function, income_state, capital_response, 
+                       pulse_year, last_year, bau_ref_year)
     out_path = isempty(output_path) ?
-               abspath(joinpath(@__DIR__, "..", "..", "results", "scc_mc_$(mode).csv")) :
+               abspath(joinpath(@__DIR__, "..", "..", "results",
+                                "scc_mc_$(tag)$(mode).csv")) :
                output_path
+    _check_output_paths(out_path, regional_path)
 
-    ens = CSV.read(ens_path, DataFrame)
-    n <= nrow(ens) || error("n=$n exceeds ensemble size $(nrow(ens))")
+    ens = sample_fair ? CSV.read(ens_path, DataFrame) : nothing
+    if sample_fair
+        n <= nrow(ens) || error("n=$n exceeds ensemble size $(nrow(ens))")
+        check_fair_ensemble(ens, ens_path)
+    end
 
     # FaIR 成员：**必须随机置换后取，不能取前 n 行**（open_issues.md §6.2 R7 / P1-7）。
     #
@@ -241,7 +318,9 @@ function run_scc_mc(; n::Int=200,
     #
     # 独立 RNG，理由同下面的 esm_rng。:prefix 保留旧行为，仅用于复现 2026-08-05
     # 之前的产物，不可用于生产。
-    fair_idx = if fair_sampling === :random
+    fair_idx = if !sample_fair
+        Int[]
+    elseif fair_sampling === :random
         randperm(MersenneTwister(fair_seed), nrow(ens))[1:n]
     elseif fair_sampling === :prefix
         collect(1:n)
@@ -265,22 +344,33 @@ function run_scc_mc(; n::Int=200,
     # 次数编码权重**，所以不放回抽样只是效率略优，不涉及后验失真。不要把 R7 的
     # 推理照搬过来。
     theta_payload = sample_theta ?
-                    load_theta_draws(joinpath(data_dir, "unshared_parameters")) : nothing
+                    load_damage_draws(joinpath(data_dir, "unshared_parameters"),
+                                      damage_function) : nothing
     theta_idx = if sample_theta
-        n_theta = length(theta_payload["theta_draws"])
-        n_theta > 0 || error("damage_theta_draws.csv 为空，无法抽样 θ")
+        n_theta = n_damage_draws(theta_payload)
+        # 两个损害函数的抽样表由不同的上游脚本生成，报错要指到对的那一个，
+        # 否则读到消息的人会去重跑一条与本次运行无关的链路。
+        src = active_damage_component(damage_function) === :bhm_damage ?
+              ("bhm_quadratic_draws.csv",
+               "02regression/01scripts/02i_bhm_bootstrap.do + 03Claim/scripts/build_bhm_draws.py") :
+              ("damage_theta_draws.csv",
+               "02regression/01scripts/02d_bootstrap_lp.do + 03Claim/scripts/build_theta_draws_bootstrap.py")
+        n_theta > 0 || error("$(src[1]) 为空，无法抽样损害参数；先跑 $(src[2])")
         n <= n_theta ||
-            error("n=$(n) 超过 θ 抽样数 $(n_theta)，请用 precompute_mvn_draws.py --n_draws 重新生成")
+            error("n=$(n) 超过损害参数抽样数 $(n_theta)。$(src[1]) 的条数由 bootstrap " *
+                  "的 replicate 数决定，要加只能重跑 $(src[2])，不是换一个参数。")
         randperm(MersenneTwister(theta_seed), n_theta)[1:n]
     else
         fill(theta_id, n)
     end
     verbose && sample_theta &&
-        @printf("θ 抽样: %d 条预抽样中取 %d 条（seed %d）\n",
-                length(theta_payload["theta_draws"]), n, theta_seed)
+        @printf("损害参数抽样: %d 条预抽样中取 %d 条（seed %d，%s）\n",
+                n_damage_draws(theta_payload), n, theta_seed, damage_function)
 
     m = get_model(:national; climate=:fair, scenario=scenario, end_year=end_year,
-                  theta_id=theta_id, data_dir=data_dir)
+                  damage_function=damage_function, income_state=income_state,
+                  capital_response=capital_response,
+                  theta_id=theta_id, bau_ref_year=bau_ref_year, data_dir=data_dir)
     years = collect(Mimi.time_labels(m))
     grid = sample_mesmer ? cached_mesmer_grid(data_dir, regions) : nothing
 
@@ -313,27 +403,72 @@ function run_scc_mc(; n::Int=200,
                        pulse_year, scenario, last_year, base_scc)
 
     mkpath(dirname(out_path))
+
     # source_member_id 单列出来，是因为它才是"抽到了几个不同的气候参数集"的口径：
     # member_id 是重采样后的行号，逐行互异，看不出重复。R7 正是靠这一列发现的。
     # mode 与 theta_id 落盘，三个口径的产物才能直接纵向拼接做方差分解。
     # 未抽样的维度一律写 -1 / NaN 而不是写"当时恰好是什么"：损害边际里若照抄
     # 一个没被应用的 FaIR 成员的 ECS/TCR，读表的人会以为那次抽样用了它。
-    rows = DataFrame(draw=Int[], mode=String[], member_id=Int[], source_member_id=Int[],
+    # damage_function 单列出来：BK 与 BHM 两轮产物的列结构完全相同，不写进文件
+    # 就只能靠路径分辨，而路径是可以被 output_path 覆盖的。
+    rows = DataFrame(draw=Int[], mode=String[], scenario=String[], pulse_year=Int[],
+                     last_year=Int[], bau_ref_year=Int[], damage_function=String[],
+                     income_state=String[], capital_response=Bool[],
+                     member_id=Int[], source_member_id=Int[],
                      esm=String[], seed=Int[], theta_id=Int[],
                      ECS=Float64[], TCR=Float64[], beta_med=Float64[],
-                     scc=Float64[], T2100=Float64[], secs=Float64[])
+                     scc=Float64[], T2100=Union{Missing,Float64}[], clipped_frac=Float64[],
+                     secs=Float64[])
+
+    # 【clipped_frac】base 轨（不打脉冲）在积分窗口内被夹断的国家-年占比。
+    #
+    # 两个损害组件都把受损人均 GDP 夹在 [200, 2×baseline]。夹断是数值护栏，不是
+    # 模型的一部分：某条抽样若大面积撞上它，那次的 SCC 是被护栏决定的，而分位数
+    # 汇总完全看不出来。**尾部恰恰是区间的信息所在**，所以逐次落盘而不是事后再查。
+    # BHM 是增长效应且系数抽样跨度大，这一列在 BHM 那一轮尤其要看。
+    dmg_comp = active_damage_component(m)
+    yi_clip = findfirst(==(pulse_year), years)
+    li_clip = findfirst(==(last_year), years)
+    i2100 = findfirst(==(2100), years)          # 时间轴不到 2100 年时 T2100 记为缺失
+
+    # 【逐国 SCC 落盘】默认关闭。开启后每次抽样追加 n_regions 行，500 次抽样约
+    # 92,500 行/口径。**必须在循环前把表头写掉并清空文件**：循环里是
+    # append，不清空就会把上一次运行的抽样接在后面，而行数看上去只是"多了一些"。
+    if !isempty(regional_path)
+        mkpath(dirname(regional_path))
+        open(regional_path, "w") do io
+            println(io, "draw,mode,ISO,scc")
+        end
+        verbose && @printf("逐国 SCC 将写入 %s（%d 国 × %d 次）\n",
+                           regional_path, length(regions), n)
+    end
     for k in 1:n
         t0 = time()
-        row = ens[fair_idx[k], :]
-        sample_fair && apply_fair_member!(m, row)
+        row = sample_fair ? ens[fair_idx[k], :] : nothing
+        sample_fair && apply_fair_member!(m, row; fair_data_dir=joinpath(data_dir, "fair_data"))
         e = esm_draws[k]
         sample_esm && apply_region_lt!(m, view(lt.coef, e, :), view(lt.inter, e, :))
         sample_mesmer && apply_region_lv!(m, draw_region_lv(grid, years, k))
-        sample_theta && apply_theta!(m, theta_payload, theta_idx[k], regions)
+        sample_theta && apply_damage_draw!(m, theta_payload, theta_idx[k], regions)
         run(m)
-        T2100 = Float64(m[:temperature, :T][findfirst(==(2100), years)])
-        scc = Float64(compute_scco2(m; year=pulse_year, last_year=last_year))
-        rec = (k, mode,
+        T2100 = i2100 === nothing ? missing : Float64(m[:temperature, :T][i2100])
+        clipped_frac = Float64(mean(view(m[dmg_comp, :clipped], yi_clip:li_clip, :)))
+        # regional_path 为空时**不要**取 return_details：它会把整个 marginal model
+        # (mm) 一起返回并因此保活，逐次抽样下白白吃内存。默认路径保持原样。
+        scc = if isempty(regional_path)
+            Float64(compute_scco2(m; year=pulse_year, last_year=last_year))
+        else
+            det = compute_scco2(m; year=pulse_year, last_year=last_year, return_details=true)
+            open(regional_path, "a") do io
+                for (ri, iso) in enumerate(regions)
+                    println(io, "$(k),$(mode),$(iso),$(det.scc_regional[ri])")
+                end
+            end
+            Float64(det.scc)
+        end
+        rec = (k, mode, scenario, pulse_year, last_year, bau_ref_year,
+               String(damage_function),
+               String(income_state), capital_response,
                sample_fair ? Int(row.member_id) : -1,
                sample_fair ? Int(row.source_member_id) : -1,
                sample_esm ? lt.esms[e] : "baseline",
@@ -342,7 +477,7 @@ function run_scc_mc(; n::Int=200,
                sample_fair ? Float64(row.ECS) : NaN,
                sample_fair ? Float64(row.TCR) : NaN,
                sample_esm ? median(view(lt.coef, e, :)) : NaN,
-               scc, T2100, time() - t0)
+               scc, T2100, clipped_frac, time() - t0)
         push!(rows, rec)
         # 逐次落盘。写 rows 的最后一行而非 DataFrame([rec])：后者从裸 Tuple 建表
         # 会把列名退化成 1..10，落盘文件因此丢失全部列名且不报错。
@@ -365,6 +500,12 @@ function run_scc_mc(; n::Int=200,
         @printf("相对基准 %.2f: [%+.1f%%, %+.1f%%]   MCSE(均值) %.2f\n",
                 base_scc, 100 * (q(0.05) / base_scc - 1), 100 * (q(0.95) / base_scc - 1),
                 std(v) / sqrt(length(v)))
+        # 夹断必须主动报，不能等人去翻 CSV：它是数值护栏，一旦大面积触发，
+        # 上面那个区间就不再是损害函数给出的区间。
+        cf = rows.clipped_frac
+        @printf("夹断（base 轨，%d–%d）: 均值 %.3f%%  最大 %.3f%%  触发的抽样 %d/%d\n",
+                pulse_year, last_year, 100 * mean(cf), 100 * maximum(cf),
+                count(>(0), cf), length(cf))
         println("写入 ", out_path)
     end
     return rows

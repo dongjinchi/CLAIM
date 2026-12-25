@@ -209,15 +209,58 @@ function load_bhm_quadratic_params(unshared_dir::AbstractString)
     return values
 end
 
-function update_bhm_damage_params!(m; data_dir::AbstractString, years, regions, start_year::Int, bau_ref_year::Int)
+# 【load_bhm_draws】加载 BHM 二次式的点估计与 bootstrap 抽样表。
+#
+# 与 load_theta_draws 同构，故意如此：两个损害函数的「参数不确定性」在 MC 里走
+# 同一个开关（sample_theta），差别只在读哪张表、写哪几个参数。
+#
+# 抽样表由 03Claim/scripts/build_bhm_draws.py 从 02regression/03table/
+# bhm_bootstrap.csv 转出，后者是 02i_bhm_bootstrap.do 的**国家聚类 bootstrap**
+# （BHM 原文方法：按国家有放回重抽 1000 次）。表缺失时返回空抽样，
+# 点估计路径照常可用——这与 θ 侧的行为一致，也让不带该文件的旧数据目录不至于
+# 无法建模。**但 run_scc_mc 在 sample_theta=true 且抽样表为空时必须报错**，
+# 不能静默退化成"抽了 1000 次同一个点估计"。
+function load_bhm_draws(unshared_dir::AbstractString)
+    base = load_bhm_quadratic_params(unshared_dir)
+    draws_path = joinpath(unshared_dir, "bhm_quadratic_draws.csv")
+    draws = Vector{NTuple{2,Float64}}()
+    if isfile(draws_path)
+        rows = _read_csv_dicts(draws_path)
+        ids = [_parse_int(row, "draw_id") for row in rows]
+        # draw_id 必须是 1..n 的连续整数：下游一律按位置取（draws[k]），
+        # 若表里跳号或从 0 起，取到的就是**另一条抽样**且不会报错。
+        sort(ids) == collect(1:length(ids)) ||
+            error("bhm_quadratic_draws.csv 的 draw_id 必须是 1..$(length(ids)) 的连续整数")
+        order = sortperm(ids)
+        for i in order
+            push!(draws, (_parse_float(rows[i], "beta1"), _parse_float(rows[i], "beta2")))
+        end
+    end
+    return Dict("bhm_base" => (base["beta1"], base["beta2"]), "bhm_draws" => draws)
+end
+
+# 【bhm_parameters】把第 draw_id 条 BHM 抽样展开成组件参数（draw_id=0 为点估计）。
+# 与 theta_parameters 返回同一种形状（参数名 => 值的 Dict），使 helper_mc 的
+# apply_damage_draw! 能对两个损害组件走同一段代码。
+function bhm_parameters(bhm_payload, draw_id::Int)
+    b = draw_id == 0 ? bhm_payload["bhm_base"] : bhm_payload["bhm_draws"][draw_id]
+    return Dict(:beta1 => b[1], :beta2 => b[2])
+end
+
+function update_bhm_damage_params!(m; data_dir::AbstractString, years, regions, start_year::Int, bau_ref_year::Int,
+                                   draw_id::Int=0)
     unshared_dir = joinpath(data_dir, "unshared_parameters")
-    params = load_bhm_quadratic_params(unshared_dir)
-    update_param!(m, :bhm_damage, :beta1, params["beta1"])
-    update_param!(m, :bhm_damage, :beta2, params["beta2"])
+    payload = load_bhm_draws(unshared_dir)
+    for (name, value) in bhm_parameters(payload, draw_id)
+        update_param!(m, :bhm_damage, name, value)
+    end
     update_param!(m, :bhm_damage, :model_start_year, start_year)
     update_param!(m, :bhm_damage, :damage_start_year, bau_ref_year)
     update_param!(m, :bhm_damage, :region_lv, _load_time_region_matrix(joinpath(unshared_dir, "climate_region_lv.csv"), years, regions))
-    update_param!(m, :bhm_damage, :tempbase, _load_region_vector(joinpath(unshared_dir, "climate_tempbase.csv"), regions))
+    # 温度零点在运行时由 bau_ref_year 的受迫国别温度解析（bhm_damage.jl 文件头）。
+    # 不再读 climate_tempbase.csv：那是 1950 年观测，与 2025 起算的损害不对齐。
+    update_param!(m, :bhm_damage, :T_ref, fill(NaN, length(regions)))
+    update_param!(m, :bhm_damage, :observed_end_year, observed_climate_end_year(unshared_dir, start_year))
 end
 
 # 【theta_parameters】把第 theta_id 次 pooled θ 抽样（theta_id=0 表示点估计）
@@ -246,8 +289,7 @@ end
 # 给定，T0_global 取 bau_ref_year 当年 CSV 值；
 # climate=:fair 时，T_global 已在 get_model 中连接到 temperature:T 组件输出，
 # 此处不覆盖，T0_global 传 NaN → claim_damage 运行时取 damage_start_year
-# 当年的 FaIR 温度作参考（SCC 计算时由 helper_scc.jl 显式覆写为 Base/Pulse
-# 共用参考温度）。
+# 当年的 FaIR 温度作参考（SCC 计算时由 helper_scc.jl 把 Base 轨的值写进 Pulse 轨）。
 function update_claim_damage_params!(m; data_dir::AbstractString, years, regions, theta_id::Int, start_year::Int, bau_ref_year::Int, climate::Symbol=:csv,
                                    damage_function::Symbol=:BK_region, income_state::Symbol=:dynamic, capital_response::Bool=true)
     shared_dir = joinpath(data_dir, "shared_parameters")

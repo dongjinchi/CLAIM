@@ -1,3 +1,3 @@
 parameter,value,unit,source
-beta1,0.0127,log GDP growth per degC,Burke et al. (2015)
-beta2,-0.000487,log GDP growth per degC^2,Burke et al. (2015)
+beta1,0.0112550759182398,log GDP growth per degC,this study: BHM(2015) specification re-estimated on the project panel (PWT 11.0 growth; Berkeley population-weighted temperature; 185 countries; spec=full)
+beta2,-0.0004438690425465,log GDP growth per degC^2,this study: BHM(2015) specification re-estimated on the project panel (PWT 11.0 growth; Berkeley population-weighted temperature; 185 countries; spec=full)
