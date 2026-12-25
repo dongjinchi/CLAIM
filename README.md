@@ -24,7 +24,7 @@ run(m)
 scc = compute_scco2(m; year=2030, last_year=2100)
 ```
 
-当前版本 **v2.3** 的自检值：
+当前版本 **v2.4** 的自检值：
 
 ```
 compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=2100);
@@ -33,6 +33,14 @@ compute_scco2(get_model(:national; climate=:fair, scenario="ssp245", end_year=21
 
 **拿到本包后请先跑这一行。** 前 8 位有效数字不符，说明数据不完整或 Julia/依赖版本不同，
 先解决它再看别的结果。各版本的改动与自检值见 `SNAPSHOT.md`。
+
+从 v2.4 起，可以直接运行论文主设定（只用全球温度渠道，不含收入交互项）：
+
+```julia
+m = get_model(:national; climate=:fair, scenario="ssp126", end_year=2100,
+              income_state=:none, local_channel=false)
+compute_scco2(m; year=2025, last_year=2100)      # ≈ 640.1367057
+```
 
 `src/MimiCLAIM.ipynb` 是**面向用户的主入口**，内含完整的建模、绘图与
 不确定性分析流程；`src/MimiCLAIM.jl` 是给脚本调用的精简库入口，两者的
@@ -73,7 +81,7 @@ CLAIM/
 
 | 档 | 体积 | 能做什么 |
 |---|---|---|
-| **基础包** | **约 79 MB** | 建模、跑任意情景、**SCC**、逐国损失、notebook（第 11b 节除外）、不重抽局地天气的 Monte Carlo（`sample_mesmer=false`） |
+| **基础包** | **约 82 MB** | 建模、跑任意情景、**SCC**、逐国损失、notebook（第 11b 节除外）、不重抽局地天气的 Monte Carlo（`sample_mesmer=false`） |
 | **+ 可选组件** | +115 MB | Monte Carlo 可以同时重抽局地天气（`run_scc_mc` 的默认设定） |
 
 可选组件就是这一个文件：

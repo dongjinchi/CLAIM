@@ -162,7 +162,9 @@ function active_damage_component(damage_function::Symbol)
     error("damage_function must be :BHM_global, :BK_global, or :BK_region")
 end
 
-function validate_damage_controls(damage_function::Symbol, income_state::Symbol, capital_response::Bool)
+function validate_damage_controls(damage_function::Symbol, income_state::Symbol,
+                                 capital_response::Bool, rho_mode::Symbol=:country,
+                                 local_channel::Bool=true)
     damage_function in (:BHM_global, :BK_global, :BK_region) || error("damage_function must be :BHM_global, :BK_global, or :BK_region")
     income_state in (:none, :dynamic) || error("income_state must be :none or :dynamic")
     if damage_function in (:BHM_global, :BK_global) && income_state != :none
@@ -170,6 +172,37 @@ function validate_damage_controls(damage_function::Symbol, income_state::Symbol,
     end
     if damage_function == :BHM_global && capital_response
         error("damage_function=:BHM_global currently requires capital_response=false")
+    end
+    rho_mode in (:none, :common, :country, :pooled_nocap, :pooled_cap) ||
+        error("rho_mode must be :none, :common, :country, :pooled_nocap, or :pooled_cap")
+    # BHM 没有局地渠道，也没有资本调整：这两个选项对它不起作用，取非默认值时报错，
+    # 免得调用方以为已经生效。
+    if damage_function == :BHM_global
+        local_channel || error("damage_function=:BHM_global has no local channel; local_channel=false has no effect")
+        rho_mode in (:country, :none) ||
+            error("damage_function=:BHM_global has no capital adjustment; rho_mode=$(rho_mode) has no effect")
+    end
+    if capital_response && rho_mode == :none
+        error("capital_response=true requires rho_mode=:common, :country, or :pooled_cap")
+    end
+    # 池化缓存与资本开关必须配对——这不是风格约束，而是文件的语义：
+    # _pooled_nocap 里的形状是在**没有 Solow 传播**的基底上拟合出来的，运行时若把
+    # 资本打开，Y1 会换成 Solow 传播后的列，拟合基底与前向基底就不同源，得到的核既
+    # 不是 bar 2 也不是 bar 3。反向同理。错配不报错的话，两根柱会静默变成第三个数。
+    if rho_mode == :pooled_nocap && capital_response
+        error("rho_mode=:pooled_nocap carries a shape fitted without Solow propagation; " *
+              "it cannot be run with capital_response=true. Use :pooled_cap.")
+    end
+    if rho_mode == :pooled_cap && !capital_response
+        error("rho_mode=:pooled_cap carries a shape fitted on the capital basis; " *
+              "running it with capital_response=false would forward-propagate a " *
+              "different basis than it was fitted on. Use :pooled_nocap.")
+    end
+    # 池化核只在 θ 不随国家状态变化时才是"一个核"。damage_function=:BK_region 会把
+    # T_state 打开，th_g 于是逐国不同，池化缓存就退回成 pooled 响应而不再是 pooled 核。
+    if rho_mode in (:pooled_nocap, :pooled_cap) && damage_function != :BK_global
+        error("rho_mode=$(rho_mode) means one damage kernel for all countries, which " *
+              "requires damage_function=:BK_global (no temperature-state interaction).")
     end
     return nothing
 end

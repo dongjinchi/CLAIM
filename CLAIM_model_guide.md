@@ -708,6 +708,22 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 | 6 | Solow 资本递归 $\hat k_t$（状态变量，跨期传递，永不截断） | §3.4.2 |
 | 7 | $\exp$ 映射回 ypc_new、loss；记录 clipped 诊断 | §3.4.3 |
 
+**两个可选开关**（v2.4 起，默认值不改变结果）：
+
+`local_channel`（默认 `true`）：是否计入局部渠道。`false` 时 $z_{c,t}$ 只含全球渠道，回归系数与反演公式不变；`income_state=:dynamic` 时，收入路径随之改变，投影得到的 θ 也会变。BHM 没有局部渠道，设为 `false` 会报错。
+
+`rho_mode`（默认 `:country`）：资本留存率 $\rho_c$ 与损害核的取法。
+
+| 取值 | 含义 | 必须配合 |
+|------|------|------|
+| `:country` | 各国用自己的 $\rho_c$ | — |
+| `:common` | 各国共用一个 $\rho$（185 国均值 0.915） | — |
+| `:none` | 不含资本调整，$\rho$ 不进入计算 | `capital_response=false` |
+| `:pooled_nocap` | 全球共用一条损害核，不含资本调整 | `:BK_global`，`capital_response=false` |
+| `:pooled_cap` | 全球共用一条损害核，含资本调整 | `:BK_global`，`capital_response=true` |
+
+`capital_response=false` 时 $\rho$ 不进入计算，`:country`、`:common`、`:none` 结果相同。BHM 没有资本调整，只接受 `:country` 与 `:none`。各取值读哪几个参数文件，见 `helper_damage.jl::BASIS_FILES`。
+
 参数分四组：气候输入（T_global, T0_global, regtmp, region_lv_local, global_lv）、经济输入（ypc_baseline, population）、预计算缓存（8 个基底矩阵 + basis_model + w_g/w_l）、LP 系数（6 个 θ 矩阵，per region × horizon）与结构参数（alpha_c, delta_c, g_c）。
 
 ### 4.5 BHM 对比损害模块（`bhm_damage`）
@@ -746,7 +762,7 @@ $$ypc_{c,t} = ypc_{c,t-1}(1 + ypcgrowth_{c,t}), \qquad income_{c,t} = ypc_{c,t} 
 >
 > **`mode` 标签由开关导出**（`_mc_mode_label`），不是独立参数——设成参数就会出现"标签写着 joint、开关只开了气候"这种不报错的自相矛盾状态。默认输出路径随之为 `results/scc_mc_<损害函数前缀><mode>.csv`（`_mc_file_tag`：`:BK_region` 无前缀、`:BK_global` 为 `bkglobal_`、`:BHM_global` 为 `bhm_`，模型选项、情景和年份取非默认值时各加一段），这些设定不同的运行互不覆盖。只换 seed 或只抽其中一两个气候维度时文件名不变，须自行给 `output_path`。
 >
-> **④ 于 v2.3 推广到 BHM**：`run_scc_mc` 新增 `damage_function` / `income_state` / `capital_response` 三个直通 `get_model` 的开关，BHM 的 SCC 区间从此也是"气候 × 损害"的联合区间。新增 `regional_path` 输出逐国 SCC；全局结果表记录所用的情景、年份和模型选项（逐国表只有 `draw, mode, ISO, scc`），并新增 `clipped_frac`：Base 轨从 `pulse_year` 到 `last_year`，人均收入触及上下限的国家-年占比。
+> **④ 于 v2.3 推广到 BHM**：`run_scc_mc` 新增 `damage_function` / `income_state` / `capital_response` 三个直通 `get_model` 的开关（v2.4 又加 `local_channel` / `rho_mode`），BHM 的 SCC 区间从此也是"气候 × 损害"的联合区间。新增 `regional_path` 输出逐国 SCC；全局结果表记录所用的情景、年份和模型选项（逐国表只有 `draw, mode, ISO, scc`），并新增 `clipped_frac`：Base 轨从 `pulse_year` 到 `last_year`，人均收入触及上下限的国家-年占比。
 >
 > 三个口径 + 点估计构成 2×2 因子实验，用 `julia 03Claim/scripts/run_uncertainty_matrix.jl [n] [scenario]` 一次跑齐。
 >
@@ -815,7 +831,7 @@ $$w_i \;\propto\; \frac{1}{1 + \sum_{j \neq i} \exp\!\left[-\left(S_{ij}/\sigma_
 
 | 文件 | 说明 |
 |------|------|
-| `MimiCLAIM.jl` | **测试/脚本库入口**。`get_model(:national; climate=:fair/:csv, scenario, damage_function, income_state, capital_response, theta_id, start_year, end_year, bau_ref_year, TCR, RWF, F2x)`：默认 `climate=:fair`（1950–2150，FaIR 内生升温），默认损害机制为 `damage_function=:BK_region, income_state=:dynamic, capital_response=true`；`scenario` 仅限 `ssp119`/`ssp126`/`ssp245`/`ssp370`/`ssp585`，同时选定 FaIR 排放路径与 IIASA SSP v3.2 社会经济基线（ssp119/ssp126→SSP1，ssp245→SSP2，ssp370→SSP3，ssp585→SSP5）。用户交互式 SCC/出图主入口是内联完整 `get_model` 的 `src/MimiCLAIM.ipynb` |
+| `MimiCLAIM.jl` | **测试/脚本库入口**。`get_model(:national; climate=:fair/:csv, scenario, damage_function, income_state, capital_response, local_channel, rho_mode, theta_id, start_year, end_year, bau_ref_year, TCR, RWF, F2x)`：默认 `climate=:fair`（1950–2150，FaIR 内生升温），默认损害机制为 `damage_function=:BK_region, income_state=:dynamic, capital_response=true`；`scenario` 仅限 `ssp119`/`ssp126`/`ssp245`/`ssp370`/`ssp585`，同时选定 FaIR 排放路径与 IIASA SSP v3.2 社会经济基线（ssp119/ssp126→SSP1，ssp245→SSP2，ssp370→SSP3，ssp585→SSP5）。用户交互式 SCC/出图主入口是内联完整 `get_model` 的 `src/MimiCLAIM.ipynb` |
 | `components_damage/claim_damage.jl` | B&K 损害核 Mimi 组件（§4.4） |
 | `components_damage/bhm_damage.jl` | BHM 二次绝对温度增长损害对比组件（§4.5） |
 | `helper/helper_global.jl` | 全局层：通用 CSV 读取器（`_load_time_region_matrix` 等，注意其"向前平推最后一个值"的填充语义）、维度/区域、组件装配与连线、shared 参数注册、socio 与 climateregional 参数加载（`update_global_params!`） |

@@ -198,13 +198,16 @@ n_damage_draws(payload) =
 # :BK_region 留空是为了不改动既有生产产物的文件名。其余选项同理：取 run_scc_mc 的
 # 默认值时不加后缀，取其他值时各加一段。
 function _mc_file_tag(; scenario::AbstractString, damage_function::Symbol, income_state::Symbol,
-                      capital_response::Bool, pulse_year::Int, last_year::Int, bau_ref_year::Int)
+                      capital_response::Bool, local_channel::Bool, rho_mode::Symbol,
+                      pulse_year::Int, last_year::Int, bau_ref_year::Int)
     tag = damage_function === :BK_region ? "" :
           damage_function === :BK_global ? "bkglobal_" :
           damage_function === :BHM_global ? "bhm_" :
           error("未知的 damage_function=$(damage_function)")
     damage_function === :BK_region && income_state === :none && (tag *= "noincome_")
     damage_function !== :BHM_global && !capital_response && (tag *= "nocapital_")
+    local_channel || (tag *= "nolocal_")
+    rho_mode === :country || (tag *= "rho$(rho_mode)_")
     scenario == "ssp245" || (tag *= "$(scenario)_")
     pulse_year == 2030 || (tag *= "pulse$(pulse_year)_")
     last_year == 2100 || (tag *= "to$(last_year)_")
@@ -261,6 +264,8 @@ function run_scc_mc(; n::Int=200,
                         damage_function::Symbol=:BK_region,
                         income_state::Symbol=:dynamic,
                         capital_response::Bool=true,
+                        local_channel::Bool=true,
+                        rho_mode::Symbol=:country,
                         pulse_year::Int=2030,
                         last_year::Int=2100,
                         end_year::Int=2150,
@@ -289,7 +294,7 @@ function run_scc_mc(; n::Int=200,
     # 默认输出路径按口径**和损害函数**分开。三个口径写同一个文件会互相覆盖，
     # 两个损害函数写同一组文件也会——而且两种覆盖都不报错。默认值本身就应当
     # 挡住这件事，不能指望调用方每次记得传 output_path。
-    tag = _mc_file_tag(; scenario, damage_function, income_state, capital_response, 
+    tag = _mc_file_tag(; scenario, damage_function, income_state, capital_response, local_channel, rho_mode, 
                        pulse_year, last_year, bau_ref_year)
     out_path = isempty(output_path) ?
                abspath(joinpath(@__DIR__, "..", "..", "results",
@@ -369,7 +374,8 @@ function run_scc_mc(; n::Int=200,
 
     m = get_model(:national; climate=:fair, scenario=scenario, end_year=end_year,
                   damage_function=damage_function, income_state=income_state,
-                  capital_response=capital_response,
+                  capital_response=capital_response, local_channel=local_channel,
+                  rho_mode=rho_mode,
                   theta_id=theta_id, bau_ref_year=bau_ref_year, data_dir=data_dir)
     years = collect(Mimi.time_labels(m))
     grid = sample_mesmer ? cached_mesmer_grid(data_dir, regions) : nothing
@@ -414,6 +420,7 @@ function run_scc_mc(; n::Int=200,
     rows = DataFrame(draw=Int[], mode=String[], scenario=String[], pulse_year=Int[],
                      last_year=Int[], bau_ref_year=Int[], damage_function=String[],
                      income_state=String[], capital_response=Bool[],
+                     local_channel=Bool[], rho_mode=String[],
                      member_id=Int[], source_member_id=Int[],
                      esm=String[], seed=Int[], theta_id=Int[],
                      ECS=Float64[], TCR=Float64[], beta_med=Float64[],
@@ -468,7 +475,7 @@ function run_scc_mc(; n::Int=200,
         end
         rec = (k, mode, scenario, pulse_year, last_year, bau_ref_year,
                String(damage_function),
-               String(income_state), capital_response,
+               String(income_state), capital_response, local_channel, String(rho_mode),
                sample_fair ? Int(row.member_id) : -1,
                sample_fair ? Int(row.source_member_id) : -1,
                sample_esm ? lt.esms[e] : "baseline",

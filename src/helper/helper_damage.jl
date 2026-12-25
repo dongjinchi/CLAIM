@@ -112,13 +112,47 @@ function closed_form_ols(theta, Y1, Y2, w, c_max)
     return A, 0.0
 end
 
+# 【BASIS_FILES】rho_mode → 三张缓存文件名。**这是唯一一处"哪个开关读哪份缓存"
+# 的定义**，模型别处不再按 rho_mode 拼文件名。
+#
+# 为什么做成显式表而不是拼 suffix：:country、:none、:common 共享 damage_weights.csv（它们只有在
+# Solow 传播上有别，逐国权重是同一个对象），两个池化模式则各有自己的权重文件——
+# 池化缓存的权重是**池化系数自身的逆方差**，与逐国逆方差不是同一个量，共用一个
+# 文件就会让其中一个静默读到另一个的权重。表里写清，读代码的人不必去推。
+#
+# :pooled_nocap / :pooled_cap 由 09_precompute_pooled_basis.py 生成：185 行逐位
+# 相同的池化核，见该脚本文件头。它们与 capital_response 必须配对，validate_
+# damage_controls 会挡住错配。
+const BASIS_FILES = Dict{Symbol, NamedTuple{(:basis, :structural, :weights), Tuple{String, String, String}}}(
+    :country      => (basis = "damage_basis.csv",
+                      structural = "damage_structural_params.csv",
+                      weights = "damage_weights.csv"),
+    # :none 只用于 capital_response=false（validate_damage_controls 把关）：此时
+    # 留存率 rho 不进入计算，读哪一份都一样，故用默认参数。
+    :none         => (basis = "damage_basis.csv",
+                      structural = "damage_structural_params.csv",
+                      weights = "damage_weights.csv"),
+    :common       => (basis = "damage_basis_common_rho.csv",
+                      structural = "damage_structural_params_common_rho.csv",
+                      weights = "damage_weights.csv"),
+    :pooled_nocap => (basis = "damage_basis_pooled_nocap.csv",
+                      structural = "damage_structural_params_pooled_nocap.csv",
+                      weights = "damage_weights_pooled_nocap.csv"),
+    :pooled_cap   => (basis = "damage_basis_pooled_cap.csv",
+                      structural = "damage_structural_params_pooled_cap.csv",
+                      weights = "damage_weights_pooled_cap.csv"),
+)
+
 # 【load_basis_cache】加载 data/unshared_parameters 中的 B&K damage_*.csv，
 # 返回 basis["ISO3"]["G"/"L"] → (model, Z1, Z2, Y1, Y2, alpha, delta, g)
-# 的嵌套字典。由 precompute_basis.py 预先生成。
-function load_basis_cache(unshared_dir::AbstractString)
-    basis_rows = _read_csv_dicts(joinpath(unshared_dir, "damage_basis.csv"))
-    struct_rows = _read_csv_dicts(joinpath(unshared_dir, "damage_structural_params.csv"))
-    weight_rows = _read_csv_dicts(joinpath(unshared_dir, "damage_weights.csv"))
+# 的嵌套字典。由 precompute_basis.py / 09_precompute_pooled_basis.py 预先生成。
+function load_basis_cache(unshared_dir::AbstractString; rho_mode::Symbol=:country)
+    haskey(BASIS_FILES, rho_mode) ||
+        error("load_basis_cache: no cache is registered for rho_mode=$(rho_mode)")
+    files = BASIS_FILES[rho_mode]
+    basis_rows = _read_csv_dicts(joinpath(unshared_dir, files.basis))
+    struct_rows = _read_csv_dicts(joinpath(unshared_dir, files.structural))
+    weight_rows = _read_csv_dicts(joinpath(unshared_dir, files.weights))
     cache = Dict{String,Any}()
     for row in struct_rows
         region = row["region"]
@@ -190,7 +224,8 @@ function weights_from_cache(cache, regions, field)
     return out
 end
 
-function claim_damage_controls(damage_function::Symbol, income_state::Symbol, capital_response::Bool)
+function claim_damage_controls(damage_function::Symbol, income_state::Symbol, capital_response::Bool,
+                               local_channel::Bool=true)
     damage_function in (:BK_global, :BK_region) || error("B&K damage controls require damage_function=:BK_global or :BK_region")
     if damage_function == :BK_global && income_state != :none
         error("damage_function=:BK_global requires income_state=:none")
@@ -200,6 +235,12 @@ function claim_damage_controls(damage_function::Symbol, income_state::Symbol, ca
         :temperature_effect => damage_function == :BK_region ? 1.0 : 0.0,
         :income_effect => income_state == :dynamic ? 1.0 : 0.0,
         :capital_effect => capital_response ? 1.0 : 0.0,
+        # local_channel=false 只关**前向**的局地渠道贡献，反演层与 theta_l 原样
+        # 不动。这条渠道由 region_lv_local 驱动——纯局地天气变率，与 CO2 脉冲
+        # 无关，且 SCC 的 Base/Pulse 两轨共用同一条 ν（P1-19），所以它对边际损害
+        # 的**直接**贡献恰为零；关掉它改变 SCC 只经四条间接路径：Y_state、资本
+        # 存量、Ramsey 折现率、以及 ypc 的夹断。
+        :local_effect => local_channel ? 1.0 : 0.0,
     )
 end
 
@@ -291,13 +332,15 @@ end
 # 此处不覆盖，T0_global 传 NaN → claim_damage 运行时取 damage_start_year
 # 当年的 FaIR 温度作参考（SCC 计算时由 helper_scc.jl 把 Base 轨的值写进 Pulse 轨）。
 function update_claim_damage_params!(m; data_dir::AbstractString, years, regions, theta_id::Int, start_year::Int, bau_ref_year::Int, climate::Symbol=:csv,
-                                   damage_function::Symbol=:BK_region, income_state::Symbol=:dynamic, capital_response::Bool=true)
+                                   damage_function::Symbol=:BK_region, income_state::Symbol=:dynamic, capital_response::Bool=true,
+                                   local_channel::Bool=true, rho_mode::Symbol=:country)
+    validate_damage_controls(damage_function, income_state, capital_response, rho_mode, local_channel)
     shared_dir = joinpath(data_dir, "shared_parameters")
     unshared_dir = joinpath(data_dir, "unshared_parameters")
     centers = load_damage_state_centers(unshared_dir)
-    basis = load_basis_cache(unshared_dir)
+    basis = load_basis_cache(unshared_dir; rho_mode=rho_mode)
     theta_payload = load_theta_draws(unshared_dir)
-    controls = claim_damage_controls(damage_function, income_state, capital_response)
+    controls = claim_damage_controls(damage_function, income_state, capital_response, local_channel)
 
     if climate == :csv
         T_global = _load_time_vector(joinpath(shared_dir, "climate_T_global.csv"), years)
@@ -347,6 +390,7 @@ function update_claim_damage_params!(m; data_dir::AbstractString, years, regions
     update_param!(m, :claim_damage, :temperature_effect, controls[:temperature_effect])
     update_param!(m, :claim_damage, :income_effect, controls[:income_effect])
     update_param!(m, :claim_damage, :capital_effect, controls[:capital_effect])
+    update_param!(m, :claim_damage, :local_effect, controls[:local_effect])
 
     for (name, value) in theta_parameters(theta_payload, theta_id, regions)
         update_param!(m, :claim_damage, name, value)

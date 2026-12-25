@@ -53,7 +53,8 @@ include("helper/helper_mc.jl")
 # ============================================================================
 function get_model(resolution::Symbol; climate::Symbol=:fair, scenario::String="ssp245",
                    damage_function::Symbol=:BK_region, income_state::Symbol=:dynamic,
-                   capital_response::Bool=true,
+                   capital_response::Bool=true, local_channel::Bool=true,
+                   rho_mode::Symbol=:country,
                    theta_id::Int=0, start_year::Int=1950,
                    end_year::Int=2150,
                    data_dir::AbstractString=joinpath(@__DIR__, "..", "data"), bau_ref_year::Int=2025,
@@ -63,7 +64,7 @@ function get_model(resolution::Symbol; climate::Symbol=:fair, scenario::String="
     climate in (:fair, :csv) || error("climate must be :fair or :csv")
     scenario in ("ssp119", "ssp126", "ssp245", "ssp370", "ssp585") ||
         error("scenario must be one of ssp119/ssp126/ssp245/ssp370/ssp585")
-    validate_damage_controls(damage_function, income_state, capital_response)
+    validate_damage_controls(damage_function, income_state, capital_response, rho_mode, local_channel)
     damage_component = active_damage_component(damage_function)
     ssp = _socio_ssp_from_scenario(scenario)
     start_year < end_year || error("start_year must be earlier than end_year")
@@ -104,7 +105,8 @@ function get_model(resolution::Symbol; climate::Symbol=:fair, scenario::String="
         update_claim_damage_params!(m; data_dir=data_dir, years=years, regions=regions,
                                   theta_id=theta_id, start_year=start_year, bau_ref_year=bau_ref_year,
                                   climate=climate, damage_function=damage_function,
-                                  income_state=income_state, capital_response=capital_response)
+                                  income_state=income_state, capital_response=capital_response,
+                                  local_channel=local_channel, rho_mode=rho_mode)
     else
         # theta_id 在 BHM 分支里索引 bhm_quadratic_draws.csv（国家聚类 bootstrap），
         # 与 claim_damage 分支索引 damage_theta_draws.csv 同义：两处都是"第几条

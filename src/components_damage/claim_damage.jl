@@ -88,6 +88,11 @@
     temperature_effect = Parameter()
     income_effect = Parameter()
     capital_effect = Parameter()
+    # 【local_effect】局地渠道的开关（1 = 开，生产默认；0 = 只留全球渠道）。
+    # 乘在 z_l 上而不是乘在 theta_l 上：后者会连带改变 closed_form_ols 的解，
+    # 使'关掉局地渠道'与'局地渠道的 theta 恰好为零'两件事不再等价。乘在这里，
+    # 反演层原样不动，关掉的严格就是这条渠道对 TFP 的贡献。
+    local_effect = Parameter(default=1.0)
     model_start_year = Parameter()
     damage_start_year = Parameter()
     # 温度状态的回看窗口长度（年）。由 LP 端 barT_s 的 1950–1979 三十年窗口
@@ -182,7 +187,7 @@
                     z_g += zeta_g[s + 1] * (p.T_global[idx] - T0 + p.global_lv[idx])
                     z_l += zeta_l[s + 1] * p.region_lv_local[idx, r]
                 end
-                v.z_tfp[t, r] = z_g + z_l
+                v.z_tfp[t, r] = z_g + p.local_effect * z_l
 
                 if p.capital_effect > 0.5
                     rho = p.rho_c[r]
